@@ -1,8 +1,18 @@
 import { persistentAtom } from "@nanostores/persistent";
 import { useEffect, useState } from "react";
 
-import { hidingRadius, hidingRadiusUnits } from "@/lib/context";
-import { calculateHandTimeBonusMinutes, cardMode, hiderDeckState } from "@/lib/deck";
+import { triggerGameAlert } from "@/lib/alerts";
+import {
+    hidingRadius,
+    hidingRadiusUnits,
+    myTeamId,
+    playerRole,
+} from "@/lib/context";
+import {
+    calculateHandTimeBonusMinutes,
+    cardMode,
+    hiderDeckState,
+} from "@/lib/deck";
 import {
     GAME_SIZE_CONFIG,
     type GameSize,
@@ -62,8 +72,14 @@ export interface QuestionLogEntry {
     timestamp: number;
 }
 
+export interface TeamEntry {
+    id: string;
+    name: string;
+}
+
 export interface RoundScoreEntry {
     id: string;
+    teamId?: string;
     hiderName: string;
     gameSize: GameSize;
     runMs: number;
@@ -76,6 +92,9 @@ export interface GameSessionState {
     gameSize: GameSize;
     phase: GamePhase;
     phaseBeforePause: GamePhase | null;
+    teams: TeamEntry[];
+    hiderOrderTeamIds: string[];
+    currentHiderTeamId: string | null;
     hidingPeriodEndsAt: number | null;
     runAccumulatedMs: number;
     runSegmentStartedAt: number | null;
@@ -91,13 +110,23 @@ export interface GameSessionState {
     lastMoveStationName: string | null;
 }
 
+const DEFAULT_TEAMS: TeamEntry[] = [
+    { id: "team-1", name: "Team 1" },
+    { id: "team-2", name: "Team 2" },
+    { id: "team-3", name: "Team 3" },
+];
+
 export function createInitialGameSession(
     gameSize: GameSize = "medium",
 ): GameSessionState {
+    const teams = DEFAULT_TEAMS.map((t) => ({ ...t }));
     return {
         gameSize,
         phase: "setup",
         phaseBeforePause: null,
+        teams,
+        hiderOrderTeamIds: teams.map((t) => t.id),
+        currentHiderTeamId: teams[0].id,
         hidingPeriodEndsAt: null,
         runAccumulatedMs: 0,
         runSegmentStartedAt: null,
@@ -121,17 +150,178 @@ export const gameSession = persistentAtom<GameSessionState>(
         encode: JSON.stringify,
         decode: (raw) => {
             try {
-                const parsed = JSON.parse(raw) as GameSessionState;
+                const parsed = JSON.parse(raw) as Partial<GameSessionState>;
                 if (!parsed || !parsed.gameSize) {
                     return createInitialGameSession("medium");
                 }
-                return parsed;
+                const base = createInitialGameSession(parsed.gameSize);
+                const teams =
+                    Array.isArray(parsed.teams) && parsed.teams.length > 0
+                        ? parsed.teams
+                        : base.teams;
+                const hiderOrderTeamIds =
+                    Array.isArray(parsed.hiderOrderTeamIds) &&
+                    parsed.hiderOrderTeamIds.length > 0
+                        ? parsed.hiderOrderTeamIds
+                        : teams.map((t) => t.id);
+                const currentHiderTeamId =
+                    parsed.currentHiderTeamId &&
+                    teams.some((t) => t.id === parsed.currentHiderTeamId)
+                        ? parsed.currentHiderTeamId
+                        : teams[0].id;
+                return {
+                    ...base,
+                    ...parsed,
+                    teams,
+                    hiderOrderTeamIds,
+                    currentHiderTeamId,
+                };
             } catch {
                 return createInitialGameSession("medium");
             }
         },
     },
 );
+
+export function getCurrentHiderTeam(
+    session: GameSessionState = gameSession.get(),
+): TeamEntry | null {
+    if (!session.teams || session.teams.length === 0) return null;
+    return (
+        session.teams.find((t) => t.id === session.currentHiderTeamId) ??
+        session.teams[0]
+    );
+}
+
+export function syncRoleFromTeamBinding(
+    session: GameSessionState = gameSession.get(),
+): void {
+    const bound = myTeamId.get();
+    if (!bound) return;
+    if (!session.teams.some((t) => t.id === bound)) return;
+    const expectedRole =
+        session.currentHiderTeamId === bound ? "hider" : "seeker";
+    if (playerRole.get() !== expectedRole) {
+        playerRole.set(expectedRole);
+    }
+}
+
+export function setCurrentHiderTeam(teamId: string): GameSessionState {
+    const cur = gameSession.get();
+    if (!cur.teams.some((t) => t.id === teamId)) return cur;
+    const next = { ...cur, currentHiderTeamId: teamId };
+    gameSession.set(next);
+    syncRoleFromTeamBinding(next);
+    return next;
+}
+
+export function updateTeamName(teamId: string, name: string): GameSessionState {
+    const cur = gameSession.get();
+    const cleaned = name.trim() || "Team";
+    const next: GameSessionState = {
+        ...cur,
+        teams: cur.teams.map((t) =>
+            t.id === teamId ? { ...t, name: cleaned } : t,
+        ),
+    };
+    gameSession.set(next);
+    return next;
+}
+
+export function addTeam(name?: string): GameSessionState {
+    const cur = gameSession.get();
+    if (cur.teams.length >= 6) return cur;
+    const num = cur.teams.length + 1;
+    const newId = `team-${Date.now().toString(36)}-${num}`;
+    const newTeam: TeamEntry = {
+        id: newId,
+        name: name?.trim() || `Team ${num}`,
+    };
+    const next: GameSessionState = {
+        ...cur,
+        teams: [...cur.teams, newTeam],
+        hiderOrderTeamIds: [...cur.hiderOrderTeamIds, newId],
+    };
+    gameSession.set(next);
+    return next;
+}
+
+export function removeTeam(teamId: string): GameSessionState {
+    const cur = gameSession.get();
+    if (cur.teams.length <= 2) return cur;
+    const nextTeams = cur.teams.filter((t) => t.id !== teamId);
+    const nextOrder = cur.hiderOrderTeamIds.filter((id) => id !== teamId);
+    const nextCurrent =
+        cur.currentHiderTeamId === teamId
+            ? nextOrder[0] || nextTeams[0]?.id || null
+            : cur.currentHiderTeamId;
+    const next: GameSessionState = {
+        ...cur,
+        teams: nextTeams,
+        hiderOrderTeamIds: nextOrder,
+        currentHiderTeamId: nextCurrent,
+    };
+    gameSession.set(next);
+    syncRoleFromTeamBinding(next);
+    return next;
+}
+
+export function randomizeHiderOrder(): GameSessionState {
+    const cur = gameSession.get();
+    const ids = cur.teams.map((t) => t.id);
+    for (let i = ids.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+    const next: GameSessionState = {
+        ...cur,
+        hiderOrderTeamIds: ids,
+        currentHiderTeamId: ids[0] ?? null,
+    };
+    gameSession.set(next);
+    syncRoleFromTeamBinding(next);
+    return next;
+}
+
+export function advanceToNextHiderTeam(): GameSessionState {
+    const cur = gameSession.get();
+    const order =
+        cur.hiderOrderTeamIds.length > 0
+            ? cur.hiderOrderTeamIds.filter((id) =>
+                  cur.teams.some((t) => t.id === id),
+              )
+            : cur.teams.map((t) => t.id);
+    const curIdx = cur.currentHiderTeamId
+        ? order.indexOf(cur.currentHiderTeamId)
+        : -1;
+    const nextHiderId =
+        order.length > 0 ? order[(curIdx + 1) % order.length] : null;
+    const fresh = createInitialGameSession(cur.gameSize);
+    const next: GameSessionState = {
+        ...fresh,
+        teams: cur.teams,
+        hiderOrderTeamIds: order,
+        currentHiderTeamId: nextHiderId,
+        rounds: cur.rounds,
+    };
+    gameSession.set(next);
+    syncRoleFromTeamBinding(next);
+    return next;
+}
+
+export function getBestRunsByTeam(
+    session: GameSessionState = gameSession.get(),
+): RoundScoreEntry[] {
+    const bestByKey = new Map<string, RoundScoreEntry>();
+    for (const r of session.rounds) {
+        const key = r.teamId || r.hiderName;
+        const existing = bestByKey.get(key);
+        if (!existing || r.totalMs > existing.totalMs) {
+            bestByKey.set(key, r);
+        }
+    }
+    return Array.from(bestByKey.values()).sort((a, b) => b.totalMs - a.totalMs);
+}
 
 export function getCurrentRunMs(
     session: GameSessionState,
@@ -261,10 +451,13 @@ export function togglePauseRound(now = Date.now()): GameSessionState {
 }
 
 export function markHiderCaught(
-    hiderName: string,
+    hiderName?: string,
     now = Date.now(),
 ): { session: GameSessionState; score: RoundScoreEntry } {
     const cur = pauseClockState(gameSession.get(), now);
+    const activeTeam = getCurrentHiderTeam(cur);
+    const resolvedName =
+        hiderName?.trim() || activeTeam?.name || "Verstecker / Hider";
     const bonusMinutes =
         cardMode.get() === "digital"
             ? calculateHandTimeBonusMinutes(
@@ -276,7 +469,8 @@ export function markHiderCaught(
     const totalMs = cur.runAccumulatedMs + bonusMinutes * 60_000;
     const score: RoundScoreEntry = {
         id: `round-${now}`,
-        hiderName,
+        teamId: activeTeam?.id,
+        hiderName: resolvedName,
         gameSize: cur.gameSize,
         runMs: cur.runAccumulatedMs,
         bonusMinutes,
@@ -291,6 +485,43 @@ export function markHiderCaught(
     };
     gameSession.set(next);
     return { session: next, score };
+}
+
+export function recordLocalQuestionAsked(params: {
+    catalogId: string;
+    category: QuestionCategory;
+    titleDe: string;
+    titleEn: string;
+    summaryDe?: string;
+    summaryEn?: string;
+}): { askCount: number } {
+    const cur = gameSession.get();
+    const askCount = (cur.askedCounts[params.catalogId] ?? 0) + 1;
+    const now = Date.now();
+    gameSession.set({
+        ...cur,
+        askedCounts: {
+            ...cur.askedCounts,
+            [params.catalogId]: askCount,
+        },
+        questionLog: [
+            {
+                id: `local-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                catalogId: params.catalogId,
+                category: params.category,
+                titleDe: params.titleDe,
+                titleEn: params.titleEn,
+                askedBy: "Local",
+                answerSummaryDe:
+                    params.summaryDe || `Lokal gestellt (${askCount}×)`,
+                answerSummaryEn:
+                    params.summaryEn || `Asked locally (${askCount}×)`,
+                timestamp: now,
+            },
+            ...cur.questionLog,
+        ],
+    });
+    return { askCount };
 }
 
 export function getResponseDeadlineMs(
@@ -321,7 +552,57 @@ export function checkAndApplyOverdueQuestion(now = Date.now()): boolean {
             overdueForfeited: true,
         },
     });
+    triggerGameAlert({
+        kind: "phase",
+        titleDe: "Antwortfrist abgelaufen!",
+        titleEn: "Response Deadline Missed!",
+        messageDe:
+            "Die Versteck-Uhr wurde pausiert und es gibt keine Karten für diese Frage.",
+        messageEn:
+            "Hiding clock paused and card reward forfeited for this question.",
+    });
     return true;
+}
+
+export function checkAndApplyTimerTransitions(
+    now = Date.now(),
+): "hiding_ended" | "move_ended" | null {
+    const cur = gameSession.get();
+    if (
+        cur.phase === "hiding_period" &&
+        cur.hidingPeriodEndsAt !== null &&
+        now >= cur.hidingPeriodEndsAt
+    ) {
+        startSeekingPhase(cur.hidingPeriodEndsAt);
+        triggerGameAlert({
+            kind: "phase",
+            titleDe: "Versteckzeit abgelaufen!",
+            titleEn: "Hiding Period Over!",
+            messageDe:
+                "Sucher dürfen jetzt losgehen und Fragen stellen! Die Versteck-Uhr läuft.",
+            messageEn:
+                "Seekers may now move and ask questions! Hiding clock is running.",
+        });
+        return "hiding_ended";
+    }
+    if (
+        cur.phase === "moving" &&
+        cur.moveEndsAt !== null &&
+        now >= cur.moveEndsAt
+    ) {
+        startSeekingPhase(now);
+        triggerGameAlert({
+            kind: "phase",
+            titleDe: "Move-Timer abgelaufen!",
+            titleEn: "Move Timer Ended!",
+            messageDe:
+                "Der Verstecker muss jetzt an der neuen Station sein. Suche läuft weiter!",
+            messageEn:
+                "Hider must now be at their new station. Seeking resumes!",
+        });
+        return "move_ended";
+    }
+    return null;
 }
 
 export function hasActiveBlockingCurse(session = gameSession.get()): boolean {
@@ -340,6 +621,7 @@ export function useGameTimers() {
         const id = setInterval(() => {
             const t = Date.now();
             setNow(t);
+            checkAndApplyTimerTransitions(t);
             checkAndApplyOverdueQuestion(t);
         }, 1000);
         return () => clearInterval(id);

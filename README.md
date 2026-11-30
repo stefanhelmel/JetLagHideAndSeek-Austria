@@ -19,7 +19,14 @@ An Austria & Vienna-focused fork of [taibeled/JetLagHideAndSeek](https://github.
   - End-to-end AES-256-GCM encrypted Live Rooms (Room Code + QR + WhatsApp invite): Hider coordinates, Anchor Station, and hand **never leave the Hider's device**; auto-evaluated True/False answers & compressed Photo replies sync cleanly back to Seekers.
 - **Digital Rulebook, 80-Question Book, 24-Curse Deck Reference & User Manual (Offline PWA):**
   - Built-in documentation routes: `/manual`, `/rules`, `/rules/questions`, and `/rules/curses`.
-- **Built-in 2× d6 Dice Roller, Active Curse Tracker, Move Relocation & Round Leaderboard.**
+- **3-Team Rotation, Hiding Period Lockout & Live Event Alerts:**
+  - Built-in **3-Team (up to 6) Hider/Seeker roster** with random Hider order shuffling, per-device team binding, automatic **Hiding Period countdown** (locks Seeker questions until `00:00` and auto-starts the seeking clock), and best-single-run leaderboard.
+  - High-visibility **Live Event Alert Banners + Web Audio chime + vibration** for *Curses*, *Veto*, *Randomize*, *Move*, incoming Questions, Answers, and Phase changes.
+- **Built-in 2× d6 Dice Roller & Offline Rules Lookup.**
+
+## Live Hosting (GitHub Pages)
+
+This repository includes `.github/workflows/deploy.yml` configured with `BASE_PATH=/JetLagHideAndSeek-Austria/`. Enable **Settings → Pages → Source: GitHub Actions** to publish the app + offline PWA automatically on every push to `main`.
 
 ## Development
 

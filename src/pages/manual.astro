@@ -8,11 +8,13 @@ const base = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
 const toc = [
     { id: "quickstart", label: "1. Schnellstart (5 Min.)" },
     { id: "sizes", label: "2. Spielgrößen S / M / L" },
-    { id: "live-room", label: "3. Live-Raum & Datenschutz" },
-    { id: "hider", label: "4. Guide für Verstecker" },
-    { id: "seeker", label: "5. Guide für Sucher" },
-    { id: "austria-data", label: "6. Wien U-Bahn & ÖBB" },
-    { id: "offline", label: "7. Offline PWA auf Handy" },
+    { id: "teams-timers", label: "3. 3-Team-Modus, Timer & Alarme" },
+    { id: "live-room", label: "4. Live-Raum & Datenschutz" },
+    { id: "hider", label: "5. Guide für Verstecker" },
+    { id: "seeker", label: "6. Guide für Sucher & 2× Regel" },
+    { id: "austria-data", label: "7. Wien U-Bahn & ÖBB" },
+    { id: "offline", label: "8. GitHub Pages & Offline PWA" },
+    { id: "changelog", label: "9. Neu in der Austria Edition" },
 ];
 ---
 
@@ -177,9 +179,69 @@ const toc = [
         </div>
     </section>
 
+    <section id="teams-timers" class="space-y-4">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            3. 3-Team-Spiel, Versteck-Timer &amp; Live-Alarme
+        </h2>
+        <div class="grid gap-4 sm:grid-cols-2">
+            <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2 text-slate-300">
+                <h3 class="font-bold text-emerald-400">
+                    Teams festlegen &amp; rotieren
+                </h3>
+                <ul class="list-disc pl-5 space-y-1">
+                    <li>
+                        Unter <b>Runde &amp; Timer</b> sind standardmäßig{" "}
+                        <b>3 Teams</b> angelegt (frei umbenennbar, bis zu 6 möglich).
+                    </li>
+                    <li>
+                        Über <b>Zufall</b> lost ihr die Verstecker-Reihenfolge aus
+                        oder bestimmt manuell das aktive <b>Verstecker-Team</b> (alle
+                        anderen Teams sind Sucher).
+                    </li>
+                    <li>
+                        Mit <b>Mein Team</b> verknüpft jedes Handy seine Rolle
+                        automatisch: Sobald nach <i>Gefunden! → Nächstes Team</i>{" "}
+                        rotiert wird, wechseln alle Handys automatisch auf Verstecker
+                        bzw. Sucher!
+                    </li>
+                    <li>
+                        Die <b>Team-Bestenliste</b> wertet gemäß offiziellem Regelbuch
+                        pro Team automatisch den längsten Einzel-Run (Laufzeit +
+                        Zeitbonus-Karten).
+                    </li>
+                </ul>
+            </div>
+            <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2 text-slate-300">
+                <h3 class="font-bold text-indigo-400">
+                    Versteckzeit, Such-Timer &amp; Event-Alarme
+                </h3>
+                <ul class="list-disc pl-5 space-y-1">
+                    <li>
+                        <b>Versteckzeit starten:</b> Startet den 30-/60-/180-Minuten-Countdown.
+                        Währenddessen sind Sucher-Fragen in der App gesperrt und ein
+                        Banner erinnert Sucher ans Warten am Startpunkt.
+                    </li>
+                    <li>
+                        <b>Automatischer Übergang:</b> Läuft der Versteck-Timer auf{" "}
+                        <code>00:00</code> (oder klickt ihr auf <i>Suche starten</i>),
+                        wechselt die Phase automatisch auf <b>Suche</b>, die Versteck-Uhr
+                        beginnt zu zählen und alle erhalten einen Alarm.
+                    </li>
+                    <li>
+                        <b>Live-Alarme (Banner + Ton + Vibration):</b> Bei{" "}
+                        <b>Fluch (Curse)</b>, <b>Veto</b>, <b>Randomize</b>,{" "}
+                        <b>Move</b>, <b>Frage/Antwort</b> und Phasenwechseln erscheint
+                        sofort ein farbiges Alarm-Banner oben mit Signalton &amp;
+                        Vibration (Push optional aktivierbar).
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </section>
+
     <section id="live-room" class="space-y-3">
         <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
-            3. Live-Spielraum, QR-Code &amp; Zero-Trust Datenschutz
+            4. Live-Spielraum, QR-Code &amp; Zero-Trust Datenschutz
         </h2>
         <p class="text-slate-300">
             Alle Nachrichten im Live-Raum werden direkt am Gerät mit{" "}
@@ -202,7 +264,7 @@ const toc = [
 
     <section id="hider" class="space-y-3">
         <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
-            4. Guide für Verstecker (Hider)
+            5. Guide für Verstecker (Hider)
         </h2>
         <ul class="list-disc pl-5 space-y-1.5 text-slate-300">
             <li>
@@ -237,7 +299,7 @@ const toc = [
 
     <section id="seeker" class="space-y-3">
         <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
-            5. Guide für Sucher (Seeker)
+            6. Guide für Sucher (Seeker) &amp; 2× Wiederholungsregel
         </h2>
         <ul class="list-disc pl-5 space-y-1.5 text-slate-300">
             <li>
@@ -248,9 +310,19 @@ const toc = [
                 (2×, 3× …) zeigt die App direkt an.
             </li>
             <li>
+                <b>Wiederholungsregel (2× / 3× Preis pro Frage):</b> Jede spezifische
+                Frage kostet beim 1. Mal ihren normalen Preis. Beispiel:{" "}
+                <i>Radar (Freie Distanz)</i> kostet 1× Ziehen (2z/1b), danach{" "}
+                <i>Radar 1 km</i> kostet wieder nur 1× Ziehen. Wird{" "}
+                <i>Radar (Freie Distanz)</i> danach ein zweites Mal gefragt, zahlt man
+                automatisch den <b>2× Preis</b> (zwei getrennte Ziehungen hintereinander,
+                nicht „4 ziehen / 2 behalten“!). Auch nach einem <i>Veto</i> zählt die
+                Frage als gestellt; bei <i>Randomize</i> bleibt die alte Frage frei.
+            </li>
+            <li>
                 <b>1-Tap Bezirk &amp; Radar:</b> In der unteren Sucher-Leiste kannst du
                 mit einem Tipp <i>Gleicher Wiener Bezirk?</i> (bzw. <i>Bundesland?</i>{" "}
-                in Österreich) oder einen Quick-Radar fragen.
+                in Österreich) oder einen Quick-Radar fragen (inkl. 2×-Markierung).
             </li>
             <li>
                 <b>Automatische Karten-Elimination:</b> Sobald der Verstecker antwortet,
@@ -263,7 +335,7 @@ const toc = [
 
     <section id="austria-data" class="space-y-3">
         <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
-            6. Wien U-Bahn, Bezirke &amp; Österreichweite ÖBB-Daten
+            7. Wien U-Bahn, Bezirke &amp; Österreichweite ÖBB-Daten
         </h2>
         <p class="text-slate-300">
             Die App bringt offizielle Geodaten direkt offline mit, damit kritische
@@ -294,8 +366,15 @@ const toc = [
 
     <section id="offline" class="space-y-3">
         <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
-            7. Als Offline-App (PWA) auf dem Handy installieren
+            8. GitHub Pages &amp; Offline-App (PWA) auf dem Handy
         </h2>
+        <p class="text-slate-300">
+            Das Repository enthält einen automatischen{" "}
+            <b>GitHub-Pages-Workflow</b> (<code>.github/workflows/deploy.yml</code>).
+            Einmal unter GitHub → <i>Settings → Pages → Source: GitHub Actions</i>{" "}
+            aktiviert, erreichst du mit deinen Freunden jederzeit denselben HTTPS-Link
+            und kannst die App direkt als Offline-PWA installieren:
+        </p>
         <ul class="list-disc pl-5 space-y-1 text-slate-300">
             <li>
                 <b>iPhone (Safari):</b> Teilen-Button → <i>Zum Home-Bildschirm</i>.
@@ -309,5 +388,54 @@ const toc = [
                 auch bei schlechtem Empfang im Tunnel sofort verfügbar.
             </li>
         </ul>
+    </section>
+
+    <section id="changelog" class="space-y-4">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            9. Was ist neu in der Austria Edition? (vs. Original)
+        </h2>
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-900 text-slate-300 uppercase">
+                    <tr>
+                        <th class="px-3 py-2">Bereich</th>
+                        <th class="px-3 py-2 text-slate-400">Original (taibeled)</th>
+                        <th class="px-3 py-2 text-emerald-300">Austria Edition</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800 bg-slate-950">
+                    <tr>
+                        <td class="px-3 py-2 font-medium">Wien &amp; Österreich</td>
+                        <td class="px-3 py-2 text-slate-400">Nur Live-OSM (Wien-Bezirke oft unzuverlässig/langsam)</td>
+                        <td class="px-3 py-2">Offline 23 Wiener Bezirke, 9 Bundesländer, 117 Bez., basemap.at</td>
+                    </tr>
+                    <tr>
+                        <td class="px-3 py-2 font-medium">U-Bahn &amp; ÖBB</td>
+                        <td class="px-3 py-2 text-slate-400">Langsame Overpass-Abfragen, oft Timeout</td>
+                        <td class="px-3 py-2">Offline Wiener Linien U1–U6 (99 Stationen) + 793 ÖBB/WESTbahn-Stationen</td>
+                    </tr>
+                    <tr>
+                        <td class="px-3 py-2 font-medium">Multiplayer &amp; Teams</td>
+                        <td class="px-3 py-2 text-slate-400">Reine Einzelspieler-Karte ohne Live-Sync</td>
+                        <td class="px-3 py-2">AES-256-GCM Live-Raum (QR/WhatsApp), 3+ Teams, Bestenliste &amp; Rotation</td>
+                    </tr>
+                    <tr>
+                        <td class="px-3 py-2 font-medium">Regeltreue (Metrisch)</td>
+                        <td class="px-3 py-2 text-slate-400">Nur Geometrie, keine Timer/Karten/Flüche</td>
+                        <td class="px-3 py-2">S/M/L-Regeln, 80 Fragen, 100-Karten-Deck + Echte Karten, 2× Preis, 5/10/20m Frist</td>
+                    </tr>
+                    <tr>
+                        <td class="px-3 py-2 font-medium">Versteck &amp; Alarme</td>
+                        <td class="px-3 py-2 text-slate-400">Keine Hiding-/Move-Timer, keine Benachrichtigungen</td>
+                        <td class="px-3 py-2">Anchor-Station-Picker, Versteckzeit-Sperre, Signalton &amp; Banner für Fluch/Veto/Move</td>
+                    </tr>
+                    <tr>
+                        <td class="px-3 py-2 font-medium">Dokumentation</td>
+                        <td class="px-3 py-2 text-slate-400">Kein Regelbuch in der App</td>
+                        <td class="px-3 py-2">Offline-Seiten: Handbuch, Regelbuch, 80 Fragen, 24 Flüche &amp; Deck-Split</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </section>
 </DocsLayout>

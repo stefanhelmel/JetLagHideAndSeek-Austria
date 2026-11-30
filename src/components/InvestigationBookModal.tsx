@@ -35,6 +35,7 @@ import {
 import {
     gameSession,
     hasActiveBlockingCurse,
+    recordLocalQuestionAsked,
 } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -81,6 +82,8 @@ export const InvestigationBookModal = () => {
     const blockingCurseActive = hasActiveBlockingCurse($session);
     const activeQ = $session.activeQuestion;
     const spottyCategory = $session.spottyMemoryDisabledCategory;
+    const phaseBlocksQuestions =
+        $session.phase === "hiding_period" || $session.phase === "moving";
 
     const getAnchorCoords = (): { lat: number; lng: number } | null => {
         if ($gps) return { lat: $gps.latitude, lng: $gps.longitude };
@@ -98,6 +101,22 @@ export const InvestigationBookModal = () => {
     };
 
     const handleAskSpec = async (spec: OfficialQuestionSpec) => {
+        if ($session.phase === "hiding_period") {
+            toast.warn(
+                isDe
+                    ? "Versteckzeit läuft noch! Fragen sind erst nach Start der Suche erlaubt."
+                    : "Hiding period is still active! Wait until seeking begins.",
+            );
+            return;
+        }
+        if ($session.phase === "moving") {
+            toast.warn(
+                isDe
+                    ? "Move-Phase aktiv! Während der Verstecker umzieht, keine Fragen erlaubt."
+                    : "Move phase active! Cannot ask questions while hider relocates.",
+            );
+            return;
+        }
         if (activeQ) {
             toast.warn(
                 isDe
@@ -161,6 +180,12 @@ export const InvestigationBookModal = () => {
                 });
             } else {
                 addQuestion(payload);
+                recordLocalQuestionAsked({
+                    catalogId: spec.catalogId,
+                    category: "thermometer",
+                    titleDe: spec.titleDe,
+                    titleEn: spec.titleEn,
+                });
             }
             return;
         }
@@ -228,7 +253,15 @@ export const InvestigationBookModal = () => {
                     category: spec.category,
                 });
             } else {
-                toast.info(isDe ? spec.titleDe : spec.titleEn);
+                const { askCount } = recordLocalQuestionAsked({
+                    catalogId: spec.catalogId,
+                    category: spec.category,
+                    titleDe: spec.titleDe,
+                    titleEn: spec.titleEn,
+                });
+                toast.info(
+                    `${isDe ? spec.titleDe : spec.titleEn}${askCount > 1 ? ` (${askCount}×)` : ""}`,
+                );
             }
             return;
         }
@@ -242,6 +275,12 @@ export const InvestigationBookModal = () => {
                 titleEn: spec.titleEn,
             });
         } else {
+            recordLocalQuestionAsked({
+                catalogId: spec.catalogId,
+                category: spec.category,
+                titleDe: spec.titleDe,
+                titleEn: spec.titleEn,
+            });
             addQuestion(payload);
         }
     };
@@ -281,15 +320,23 @@ export const InvestigationBookModal = () => {
                     </DialogDescription>
                 </DialogHeader>
 
-                {(activeQ || blockingCurseActive) && (
+                {(activeQ || blockingCurseActive || phaseBlocksQuestions) && (
                     <div className="rounded-lg border border-amber-500/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
-                        {blockingCurseActive
-                            ? isDe
-                                ? "⚠️ Aktiver Fluch blockiert weitere Fragen!"
-                                : "⚠️ Active curse is blocking questions!"
-                            : isDe
-                              ? `⏳ Warte auf Antwort: ${activeQ?.titleDe}`
-                              : `⏳ Waiting for answer: ${activeQ?.titleEn}`}
+                        {phaseBlocksQuestions
+                            ? $session.phase === "hiding_period"
+                                ? isDe
+                                    ? "⏳ Versteckzeit läuft noch — Fragen erst freigeschaltet, sobald die Suche startet!"
+                                    : "⏳ Hiding period active — questions unlock once seeking begins!"
+                                : isDe
+                                  ? "🚆 Move-Phase aktiv — Sucher dürfen erst nach Ablauf wieder fragen!"
+                                  : "🚆 Move phase active — wait until relocate timer ends!"
+                            : blockingCurseActive
+                              ? isDe
+                                  ? "⚠️ Aktiver Fluch blockiert weitere Fragen!"
+                                  : "⚠️ Active curse is blocking questions!"
+                              : isDe
+                                ? `⏳ Warte auf Antwort: ${activeQ?.titleDe}`
+                                : `⏳ Waiting for answer: ${activeQ?.titleEn}`}
                     </div>
                 )}
 
@@ -417,6 +464,7 @@ export const InvestigationBookModal = () => {
                                 banned ||
                                 !canAskCategory(spec.category) ||
                                 Boolean(activeQ) ||
+                                phaseBlocksQuestions ||
                                 blockingCurseActive;
 
                             const note = isDe
@@ -521,7 +569,11 @@ export const InvestigationBookModal = () => {
                                             <Button
                                                 size="sm"
                                                 disabled={disabled}
-                                                className="h-8 gap-1 text-xs"
+                                                className={`h-8 gap-1 text-xs ${
+                                                    askCount > 0
+                                                        ? "bg-amber-600 hover:bg-amber-700 text-white"
+                                                        : ""
+                                                }`}
                                                 onClick={() =>
                                                     void handleAskSpec(spec)
                                                 }
@@ -531,7 +583,11 @@ export const InvestigationBookModal = () => {
                                                 ) : (
                                                     <Send className="h-3.5 w-3.5" />
                                                 )}
-                                                {isDe ? "Fragen" : "Ask"}
+                                                {askCount > 0
+                                                    ? `${nextMultiplier}× ${isDe ? "Fragen" : "Ask"}`
+                                                    : isDe
+                                                      ? "Fragen"
+                                                      : "Ask"}
                                             </Button>
                                         </div>
                                     </div>

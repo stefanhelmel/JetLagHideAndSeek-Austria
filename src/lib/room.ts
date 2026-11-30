@@ -3,6 +3,7 @@ import { atom } from "nanostores";
 import { toast } from "react-toastify";
 
 import { type RegionPresetKey } from "@/lib/austria-data";
+import { triggerGameAlert } from "@/lib/alerts";
 import {
     applyRegionPreset,
     autoReplyInRoom,
@@ -27,10 +28,12 @@ import {
     checkAndApplyOverdueQuestion,
     gameSession,
     type GameSessionState,
+    getCurrentHiderTeam,
     getResponseDeadlineMs,
     hasActiveBlockingCurse,
     pauseClockState,
     resumeClockState,
+    syncRoleFromTeamBinding,
 } from "@/lib/game-session";
 import { formatMsg, getTranslations } from "@/lib/i18n";
 import {
@@ -421,10 +424,19 @@ function finalizeAnsweredQuestionInSession(params: {
     if (
         playerRole.get() === "hider" &&
         !params.vetoed &&
-        !wasOverdue &&
-        cardMode.get() === "digital"
+        !wasOverdue
     ) {
-        enqueueQuestionDraw(params.category, params.askCount);
+        if (cardMode.get() === "digital") {
+            enqueueQuestionDraw(params.category, params.askCount);
+        } else if (params.askCount > 1) {
+            const catCfg = QUESTION_CATEGORIES[params.category];
+            toast.warn(
+                getTranslations().same === "Gleich"
+                    ? `⚠️ ${params.askCount}× Wiederholung! Ziehe ${params.askCount}× separat je ${catCfg.draw} ziehen / ${catCfg.keep} behalten!`
+                    : `⚠️ ${params.askCount}× Re-Ask! Separately Draw ${catCfg.draw}, Keep ${catCfg.keep} (${params.askCount} times)!`,
+                { autoClose: 6000 },
+            );
+        }
     }
 
     return { wasOverdue };
@@ -740,6 +752,7 @@ class LiveRoomManager {
                 }
                 if (body.session && gameSession.get().phase === "setup") {
                     gameSession.set(body.session);
+                    syncRoleFromTeamBinding(body.session);
                 }
                 if (body.cardMode) {
                     cardMode.set(body.cardMode);
@@ -747,8 +760,53 @@ class LiveRoomManager {
                 break;
             }
             case "GAME_SESSION_SYNC": {
+                const prevPhase = gameSession.get().phase;
                 gameSession.set(body.session);
+                syncRoleFromTeamBinding(body.session);
                 if (body.cardMode) cardMode.set(body.cardMode);
+                if (body.session.phase !== prevPhase) {
+                    const hiderTeam = getCurrentHiderTeam(body.session);
+                    const teamLabel = hiderTeam?.name || "Hider";
+                    if (body.session.phase === "hiding_period") {
+                        triggerGameAlert({
+                            kind: "phase",
+                            titleDe: `Versteckzeit gestartet (${teamLabel})`,
+                            titleEn: `Hiding Period Started (${teamLabel})`,
+                            messageDe:
+                                "Sucher bleiben am Start bis der Versteck-Timer abläuft!",
+                            messageEn:
+                                "Seekers wait at start until the hiding countdown ends!",
+                        });
+                    } else if (body.session.phase === "seeking") {
+                        triggerGameAlert({
+                            kind: "phase",
+                            titleDe: "Suche gestartet!",
+                            titleEn: "Seeking Started!",
+                            messageDe: `Sucher dürfen jetzt losgehen und Fragen stellen (${teamLabel} versteckt).`,
+                            messageEn: `Seekers may now move and ask questions (${teamLabel} is hiding).`,
+                        });
+                    } else if (body.session.phase === "endgame") {
+                        triggerGameAlert({
+                            kind: "phase",
+                            titleDe: "ENDGAME ausgelöst!",
+                            titleEn: "ENDGAME Triggered!",
+                            messageDe:
+                                "Sucher sind in der Zone! Verstecker muss jetzt an einem Punkt bleiben.",
+                            messageEn:
+                                "Seekers entered the zone! Hider must stay put now.",
+                        });
+                    } else if (body.session.phase === "caught") {
+                        triggerGameAlert({
+                            kind: "phase",
+                            titleDe: `${teamLabel} gefunden!`,
+                            titleEn: `${teamLabel} Caught!`,
+                            messageDe:
+                                "Runde beendet — Zeit + Zeitboni wurden gespeichert.",
+                            messageEn:
+                                "Round complete — hiding time + bonuses recorded.",
+                        });
+                    }
+                }
                 break;
             }
             case "SEEKER_LOCATION": {
@@ -793,6 +851,19 @@ class LiveRoomManager {
                 });
 
                 if (playerRole.get() !== "hider") return;
+                triggerGameAlert({
+                    kind: "question",
+                    titleDe: `${askCount > 1 ? `[${askCount}×] ` : ""}${body.askedBy}: ${body.titleDe || validQuestion.id}`,
+                    titleEn: `${askCount > 1 ? `[${askCount}×] ` : ""}${body.askedBy}: ${body.titleEn || validQuestion.id}`,
+                    messageDe:
+                        askCount > 1
+                            ? `Wiederholungsfrage (${askCount}× Belohnung nach Antwort)!`
+                            : "Neue Sucher-Frage eingegangen.",
+                    messageEn:
+                        askCount > 1
+                            ? `Re-asked question (${askCount}× reward after answering)!`
+                            : "New seeker question received.",
+                });
                 const hiderCoords = hiderMode.get();
                 if (hiderCoords === false) {
                     toast.warn(getTranslations().hiderUnlocked, {
@@ -921,6 +992,13 @@ class LiveRoomManager {
                     toast.info(`📷 ${body.askedBy}: ${body.titleDe}`, {
                         autoClose: 4000,
                     });
+                    triggerGameAlert({
+                        kind: "question",
+                        titleDe: `📷 Foto-Frage: ${body.titleDe}`,
+                        titleEn: `📷 Photo Question: ${body.titleEn}`,
+                        messageDe: `Gefragt von ${body.askedBy}${body.askCount > 1 ? ` (${body.askCount}× Preis)` : ""}.`,
+                        messageEn: `Asked by ${body.askedBy}${body.askCount > 1 ? ` (${body.askCount}× cost)` : ""}.`,
+                    });
                 }
                 break;
             }
@@ -943,6 +1021,13 @@ class LiveRoomManager {
                     pendingRequestIds: cur.pendingRequestIds.filter(
                         (id) => id !== body.requestId,
                     ),
+                });
+                triggerGameAlert({
+                    kind: "answer",
+                    titleDe: `📷 Foto-Antwort: ${body.titleDe}`,
+                    titleEn: `📷 Photo Reply: ${body.titleEn}`,
+                    messageDe: body.summaryDe,
+                    messageEn: body.summaryEn,
                 });
                 toast.success(
                     getTranslations().same === "Gleich"
@@ -979,6 +1064,13 @@ class LiveRoomManager {
                             (id) => id !== body.requestId,
                         ),
                     });
+                    triggerGameAlert({
+                        kind: "answer",
+                        titleDe: `Antwort: ${body.titleDe || parsed.id}`,
+                        titleEn: `Answer: ${body.titleEn || parsed.id}`,
+                        messageDe: body.summaryDe,
+                        messageEn: body.summaryEn,
+                    });
                     const t = getTranslations();
                     const isDe = t.same === "Gleich";
                     const summary = isDe ? body.summaryDe : body.summaryEn;
@@ -1002,6 +1094,15 @@ class LiveRoomManager {
                     summaryDe: "VETO — Keine Antwort",
                     summaryEn: "VETO — No answer",
                     vetoed: true,
+                });
+                triggerGameAlert({
+                    kind: "veto",
+                    titleDe: `VETO: ${body.titleDe}`,
+                    titleEn: `VETO: ${body.titleEn}`,
+                    messageDe:
+                        "Der Verstecker hat VETO gespielt! Keine Antwort — Frage zählt als gestellt (erneut fragen = doppelter Preis).",
+                    messageEn:
+                        "Hider played VETO! No answer given — counts as asked (re-asking costs double).",
                 });
                 toast.warn(
                     getTranslations().same === "Gleich"
@@ -1033,6 +1134,15 @@ class LiveRoomManager {
                         overdueForfeited: false,
                     },
                 });
+                triggerGameAlert({
+                    kind: "randomize",
+                    titleDe: `RANDOMIZE! Neue Frage: ${body.newSpec.titleDe}`,
+                    titleEn: `RANDOMIZE! New Question: ${body.newSpec.titleEn}`,
+                    messageDe:
+                        "Ursprüngliche Frage ersetzt (bleibt ungestellt). Bitte neue Frage auf der Karte/im Buch ausführen.",
+                    messageEn:
+                        "Original question replaced (remains unasked). Ask the new question now.",
+                });
                 toast.info(
                     getTranslations().same === "Gleich"
                         ? `RANDOMIZE! Neue Frage: ${body.newSpec.titleDe}`
@@ -1053,6 +1163,13 @@ class LiveRoomManager {
                             ? body.spottyMemoryDisabledCategory
                             : cur.spottyMemoryDisabledCategory,
                 });
+                triggerGameAlert({
+                    kind: "curse",
+                    titleDe: `☠️ FLUCH: ${body.curse.titleDe}`,
+                    titleEn: `☠️ CURSE: ${body.curse.titleEn}`,
+                    messageDe: body.curse.effectDe,
+                    messageEn: body.curse.effectEn,
+                });
                 const isDe = getTranslations().same === "Gleich";
                 toast.error(
                     isDe
@@ -1072,6 +1189,13 @@ class LiveRoomManager {
                             : c,
                     ),
                 });
+                triggerGameAlert({
+                    kind: "info",
+                    titleDe: "Fluch aufgehoben",
+                    titleEn: "Curse Cleared",
+                    messageDe: "Sucher haben den Fluch als erledigt markiert.",
+                    messageEn: "Seekers marked the active curse as cleared.",
+                });
                 break;
             }
             case "MOVE_PLAYED": {
@@ -1081,6 +1205,13 @@ class LiveRoomManager {
                     phase: "moving",
                     moveEndsAt: body.moveEndsAt,
                     lastMoveStationName: body.originalStationName,
+                });
+                triggerGameAlert({
+                    kind: "move",
+                    titleDe: "🚆 MOVE! Sofort anhalten!",
+                    titleEn: "🚆 MOVE Played! Stop Now!",
+                    messageDe: `Verstecker zieht um (war bei: ${body.originalStationName}). Sucher müssen stehen bleiben und dürfen keine Fragen stellen!`,
+                    messageEn: `Hider relocating (was at: ${body.originalStationName}). Seekers must freeze and cannot ask questions!`,
                 });
                 const isDe = getTranslations().same === "Gleich";
                 toast.warn(
@@ -1128,9 +1259,26 @@ export async function askQuestionInRoom(
     },
 ) {
     const curSession = gameSession.get();
+    const isDe = getTranslations().same === "Gleich";
+    if (curSession.phase === "hiding_period") {
+        toast.warn(
+            isDe
+                ? "Versteckzeit läuft noch! Fragen sind erst nach Start der Suche erlaubt."
+                : "Hiding period is still active! Wait until seeking begins.",
+        );
+        return;
+    }
+    if (curSession.phase === "moving") {
+        toast.warn(
+            isDe
+                ? "Move-Phase aktiv! Während der Verstecker umzieht, keine Fragen erlaubt."
+                : "Move phase active! Cannot ask questions while hider relocates.",
+        );
+        return;
+    }
     if (curSession.activeQuestion) {
         toast.warn(
-            getTranslations().same === "Gleich"
+            isDe
                 ? "Warte erst auf die Antwort zur aktuellen Frage!"
                 : "Wait for the current question to be answered first!",
         );
@@ -1187,9 +1335,26 @@ export async function askQuestionInRoom(
 
 export async function askPhotoQuestionInRoom(spec: OfficialQuestionSpec) {
     const curSession = gameSession.get();
+    const isDe = getTranslations().same === "Gleich";
+    if (curSession.phase === "hiding_period") {
+        toast.warn(
+            isDe
+                ? "Versteckzeit läuft noch! Fragen sind erst nach Start der Suche erlaubt."
+                : "Hiding period is still active! Wait until seeking begins.",
+        );
+        return;
+    }
+    if (curSession.phase === "moving") {
+        toast.warn(
+            isDe
+                ? "Move-Phase aktiv! Während der Verstecker umzieht, keine Fragen erlaubt."
+                : "Move phase active! Cannot ask questions while hider relocates.",
+        );
+        return;
+    }
     if (curSession.activeQuestion) {
         toast.warn(
-            getTranslations().same === "Gleich"
+            isDe
                 ? "Warte erst auf die Antwort zur aktuellen Frage!"
                 : "Wait for the current question to be answered first!",
         );

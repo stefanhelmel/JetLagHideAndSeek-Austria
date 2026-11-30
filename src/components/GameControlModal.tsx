@@ -1,12 +1,19 @@
 import { useStore } from "@nanostores/react";
 import {
+    Bell,
     CheckCircle2,
     Flag,
     Pause,
     Play,
+    Plus,
     RotateCcw,
     ShieldAlert,
+    Shuffle,
+    Trash2,
     Trophy,
+    Users,
+    Volume2,
+    VolumeX,
 } from "lucide-react";
 import { toast } from "react-toastify";
 
@@ -19,6 +26,12 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import {
+    alertSoundEnabled,
+    requestBrowserNotificationPermission,
+    triggerGameAlert,
+} from "@/lib/alerts";
 import {
     applyRegionPreset,
     gameControlModalOpen,
@@ -27,29 +40,37 @@ import {
     hiderMode,
     leafletMapContext,
     liveRoomModalOpen,
+    myTeamId,
     playerNickname,
     playerRole,
     questions,
 } from "@/lib/context";
 import { cardMode, resetDeckForNewRound } from "@/lib/deck";
 import {
-    createInitialGameSession,
+    addTeam,
+    advanceToNextHiderTeam,
     formatDurationMs,
     gameSession,
+    getBestRunsByTeam,
+    getCurrentHiderTeam,
     getCurrentRunMs,
     markHiderCaught,
+    randomizeHiderOrder,
+    removeTeam,
+    setCurrentHiderTeam,
     setGameSizeRule,
     startHidingPeriod,
     startSeekingPhase,
+    syncRoleFromTeamBinding,
     togglePauseRound,
     triggerEndgamePhase,
+    updateTeamName,
     useGameTimers,
 } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
     broadcastCurseCleared,
     broadcastGameSessionSync,
-    liveRoom,
 } from "@/lib/room";
 import { GAME_SIZE_CONFIG, type GameSize } from "@/lib/rules";
 
@@ -60,6 +81,8 @@ export const GameControlModal = () => {
     const $role = useStore(playerRole);
     const $cardMode = useStore(cardMode);
     const $nickname = useStore(playerNickname);
+    const $myTeamId = useStore(myTeamId);
+    const $soundOn = useStore(alertSoundEnabled);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang } = useI18n();
@@ -68,6 +91,8 @@ export const GameControlModal = () => {
     const cfg = GAME_SIZE_CONFIG[$session.gameSize];
     const runMs = getCurrentRunMs($session, now);
     const activeCurses = $session.activeCurses.filter((c) => !c.cleared);
+    const currentHiderTeam = getCurrentHiderTeam($session);
+    const bestByTeam = getBestRunsByTeam($session);
 
     const handleSizeSelect = (size: GameSize) => {
         setGameSizeRule(size);
@@ -78,38 +103,54 @@ export const GameControlModal = () => {
         resetDeckForNewRound();
         startHidingPeriod();
         await broadcastGameSessionSync();
-        toast.info(
-            isDe
-                ? `Versteckzeit gestartet (${cfg.hidingPeriodMin} Min.)!`
-                : `Hiding period started (${cfg.hidingPeriodMin} min)!`,
-        );
+        const teamLabel = currentHiderTeam?.name || (isDe ? "Verstecker" : "Hider");
+        triggerGameAlert({
+            kind: "phase",
+            titleDe: `Versteckzeit gestartet (${teamLabel})`,
+            titleEn: `Hiding Period Started (${teamLabel})`,
+            messageDe: `${cfg.hidingPeriodMin} Min. Countdown — Sucher warten bis Ablauf!`,
+            messageEn: `${cfg.hidingPeriodMin} min countdown — Seekers wait until timer ends!`,
+        });
     };
 
     const handleStartSeeking = async () => {
         startSeekingPhase();
         await broadcastGameSessionSync();
+        triggerGameAlert({
+            kind: "phase",
+            titleDe: "Suche gestartet!",
+            titleEn: "Seeking Started!",
+            messageDe: "Versteck-Uhr läuft! Sucher dürfen jetzt losgehen und fragen.",
+            messageEn: "Hiding clock running! Seekers may move and ask questions.",
+        });
     };
 
     const handleEndgame = async () => {
         triggerEndgamePhase();
         await broadcastGameSessionSync();
-        toast.warn(
-            isDe
-                ? "ENDGAME! Verstecker darf sich nicht mehr bewegen."
-                : "ENDGAME! Hider must stay put until found.",
-        );
+        triggerGameAlert({
+            kind: "phase",
+            titleDe: "ENDGAME ausgelöst!",
+            titleEn: "ENDGAME Triggered!",
+            messageDe: "Verstecker darf sich ab sofort nicht mehr bewegen.",
+            messageEn: "Hider must stay put until found.",
+        });
     };
 
     const handleCaught = async () => {
-        const hiderName = $nickname.trim() || (isDe ? "Verstecker" : "Hider");
+        const hiderName =
+            currentHiderTeam?.name ||
+            $nickname.trim() ||
+            (isDe ? "Verstecker" : "Hider");
         const { score } = markHiderCaught(hiderName);
         await broadcastGameSessionSync();
-        toast.success(
-            isDe
-                ? `Gefunden! Zeit: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} Min. Bonus = ${formatDurationMs(score.totalMs)}`
-                : `Caught! Run: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} min bonus = ${formatDurationMs(score.totalMs)}`,
-            { autoClose: 5000 },
-        );
+        triggerGameAlert({
+            kind: "phase",
+            titleDe: `${hiderName} gefunden!`,
+            titleEn: `${hiderName} Caught!`,
+            messageDe: `Zeit: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} Min. Bonus = ${formatDurationMs(score.totalMs)}`,
+            messageEn: `Run: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} min bonus = ${formatDurationMs(score.totalMs)}`,
+        });
     };
 
     const handleRotateNextRound = async () => {
@@ -117,16 +158,13 @@ export const GameControlModal = () => {
         hiderMode.set(false);
         hiderAnchorStation.set(null);
         resetDeckForNewRound();
-        const prevRounds = $session.rounds;
-        gameSession.set({
-            ...createInitialGameSession($session.gameSize),
-            rounds: prevRounds,
-        });
+        const nextSess = advanceToNextHiderTeam();
+        const nextTeam = getCurrentHiderTeam(nextSess);
         await broadcastGameSessionSync();
         toast.info(
             isDe
-                ? "Bereit für den nächsten Verstecker (10 Min. Planung laut Regelbuch)!"
-                : "Ready for next Hider (up to 10 min planning per rulebook)!",
+                ? `Nächster Verstecker: ${nextTeam?.name || "Team"} (bis zu 10 Min. Planung laut Regelbuch)!`
+                : `Next Hider: ${nextTeam?.name || "Team"} (up to 10 min planning per rulebook)!`,
         );
     };
 
@@ -153,6 +191,167 @@ export const GameControlModal = () => {
                 </DialogHeader>
 
                 <div className="space-y-4 text-xs">
+                    {/* Teams & Hider/Seeker Assignment (3 Teams default) */}
+                    <div className="rounded-lg border p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold flex items-center gap-1.5">
+                                <Users className="h-4 w-4 text-emerald-400" />
+                                {isDe
+                                    ? `Teams (${$session.teams.length}) & Verstecker-Wahl`
+                                    : `Teams (${$session.teams.length}) & Hider Order`}
+                            </span>
+                            <div className="flex items-center gap-1">
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px] gap-1"
+                                    onClick={() => {
+                                        randomizeHiderOrder();
+                                        void broadcastGameSessionSync();
+                                        toast.info(
+                                            isDe
+                                                ? "Verstecker-Reihenfolge zufällig ausgelost!"
+                                                : "Randomized Hider team order!",
+                                        );
+                                    }}
+                                >
+                                    <Shuffle className="h-3 w-3" />
+                                    {isDe ? "Zufall" : "Shuffle"}
+                                </Button>
+                                {$session.teams.length < 6 && (
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2 text-[11px]"
+                                        onClick={() => {
+                                            addTeam();
+                                            void broadcastGameSessionSync();
+                                        }}
+                                        title={isDe ? "Team hinzufügen" : "Add team"}
+                                    >
+                                        <Plus className="h-3.5 w-3.5" />
+                                    </Button>
+                                )}
+                            </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            {$session.hiderOrderTeamIds
+                                .map((id) =>
+                                    $session.teams.find((t) => t.id === id),
+                                )
+                                .filter((t): t is NonNullable<typeof t> =>
+                                    Boolean(t),
+                                )
+                                .map((team, idx) => {
+                                    const isHiderTeam =
+                                        $session.currentHiderTeamId === team.id;
+                                    const isMyTeam = $myTeamId === team.id;
+                                    return (
+                                        <div
+                                            key={team.id}
+                                            className={`flex flex-wrap items-center gap-1.5 rounded-md border p-1.5 ${
+                                                isHiderTeam
+                                                    ? "border-emerald-500/70 bg-emerald-950/20"
+                                                    : "border-border bg-muted/20"
+                                            }`}
+                                        >
+                                            <span className="text-[10px] font-mono text-muted-foreground w-4 text-center">
+                                                #{idx + 1}
+                                            </span>
+                                            <Input
+                                                value={team.name}
+                                                onChange={(e) =>
+                                                    updateTeamName(
+                                                        team.id,
+                                                        e.target.value,
+                                                    )
+                                                }
+                                                onBlur={() =>
+                                                    void broadcastGameSessionSync()
+                                                }
+                                                className="h-7 flex-1 min-w-[90px] text-xs"
+                                            />
+                                            <Button
+                                                size="sm"
+                                                variant={
+                                                    isHiderTeam
+                                                        ? "default"
+                                                        : "outline"
+                                                }
+                                                className={`h-7 px-2 text-[11px] ${
+                                                    isHiderTeam
+                                                        ? "bg-emerald-600 hover:bg-emerald-700"
+                                                        : ""
+                                                }`}
+                                                onClick={() => {
+                                                    setCurrentHiderTeam(team.id);
+                                                    void broadcastGameSessionSync();
+                                                }}
+                                            >
+                                                {isHiderTeam
+                                                    ? isDe
+                                                        ? "Verstecker"
+                                                        : "Hider"
+                                                    : isDe
+                                                      ? "Sucher"
+                                                      : "Seeker"}
+                                            </Button>
+                                            <Button
+                                                size="sm"
+                                                variant={
+                                                    isMyTeam
+                                                        ? "secondary"
+                                                        : "ghost"
+                                                }
+                                                className="h-7 px-2 text-[11px]"
+                                                onClick={() => {
+                                                    const nextId = isMyTeam
+                                                        ? ""
+                                                        : team.id;
+                                                    myTeamId.set(nextId);
+                                                    if (nextId) {
+                                                        syncRoleFromTeamBinding();
+                                                    }
+                                                }}
+                                                title={
+                                                    isDe
+                                                        ? "Dieses Handy automatisch diesem Team zuordnen"
+                                                        : "Auto-sync this device role to this team"
+                                                }
+                                            >
+                                                {isMyTeam
+                                                    ? isDe
+                                                        ? "Mein Team ✓"
+                                                        : "Mine ✓"
+                                                    : isDe
+                                                      ? "Mein Team"
+                                                      : "Bind"}
+                                            </Button>
+                                            {$session.teams.length > 2 && (
+                                                <Button
+                                                    size="icon"
+                                                    variant="ghost"
+                                                    className="h-7 w-7 text-muted-foreground hover:text-rose-400"
+                                                    onClick={() => {
+                                                        removeTeam(team.id);
+                                                        void broadcastGameSessionSync();
+                                                    }}
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </Button>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                            {isDe
+                                ? `Aktueller Verstecker: ${currentHiderTeam?.name || "Team 1"} · Alle anderen Teams suchen.`
+                                : `Current Hider: ${currentHiderTeam?.name || "Team 1"} · All other teams seek.`}
+                        </p>
+                    </div>
+
                     {/* Quick Region + Size + Role */}
                     <div className="rounded-lg border p-3 space-y-2.5">
                         <div className="font-semibold">
@@ -427,6 +626,45 @@ export const GameControlModal = () => {
                             </Button>
                         </div>
 
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/50">
+                            <div className="flex items-center gap-1.5">
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px] gap-1"
+                                    onClick={() =>
+                                        alertSoundEnabled.set(!$soundOn)
+                                    }
+                                >
+                                    {$soundOn ? (
+                                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                                    ) : (
+                                        <VolumeX className="h-3.5 w-3.5 text-muted-foreground" />
+                                    )}
+                                    {isDe
+                                        ? $soundOn
+                                            ? "Alarme AN"
+                                            : "Alarme AUS"
+                                        : $soundOn
+                                          ? "Alerts ON"
+                                          : "Alerts OFF"}
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px] gap-1"
+                                    onClick={async () => {
+                                        const perm =
+                                            await requestBrowserNotificationPermission();
+                                        toast.info(`Notifications: ${perm}`);
+                                    }}
+                                >
+                                    <Bell className="h-3.5 w-3.5" />
+                                    Push
+                                </Button>
+                            </div>
+                        </div>
+
                         <div className="grid grid-cols-2 gap-1.5">
                             <Button
                                 size="sm"
@@ -442,7 +680,7 @@ export const GameControlModal = () => {
                                 onClick={() => void handleRotateNextRound()}
                             >
                                 <RotateCcw className="h-3.5 w-3.5 mr-1" />
-                                {isDe ? "Nächste Runde" : "Next Hider"}
+                                {isDe ? "Nächstes Team" : "Next Team"}
                             </Button>
                         </div>
                     </div>
@@ -486,32 +724,50 @@ export const GameControlModal = () => {
 
                     {/* Leaderboard */}
                     {$session.rounds.length > 0 && (
-                        <div className="rounded-lg border p-3 space-y-2">
+                        <div className="rounded-lg border p-3 space-y-2.5">
                             <div className="font-semibold flex items-center gap-1.5 text-amber-400">
                                 <Trophy className="h-4 w-4" />
-                                {isDe ? "Bestenliste" : "Leaderboard"}
+                                {isDe
+                                    ? "Team-Bestenliste (längster Einzel-Run zählt)"
+                                    : "Team Leaderboard (Best Single Run Wins)"}
                             </div>
-                            {[...$session.rounds]
-                                .sort((a, b) => b.totalMs - a.totalMs)
-                                .map((r, idx) => (
-                                    <div
-                                        key={r.id}
-                                        className="flex items-center justify-between border-b border-border/50 pb-1 last:border-0"
-                                    >
-                                        <span>
-                                            #{idx + 1} <b>{r.hiderName}</b> (
-                                            {GAME_SIZE_CONFIG[r.gameSize].shortLabel}
-                                            )
-                                        </span>
-                                        <span className="font-mono">
-                                            {formatDurationMs(r.runMs)} +{" "}
-                                            {r.bonusMinutes}m ={" "}
-                                            <b className="text-emerald-400">
-                                                {formatDurationMs(r.totalMs)}
-                                            </b>
-                                        </span>
+                            {bestByTeam.map((r, idx) => (
+                                <div
+                                    key={r.id}
+                                    className="flex items-center justify-between border-b border-border/50 pb-1 last:border-0"
+                                >
+                                    <span>
+                                        #{idx + 1} <b>{r.hiderName}</b> (
+                                        {GAME_SIZE_CONFIG[r.gameSize].shortLabel}
+                                        )
+                                    </span>
+                                    <span className="font-mono">
+                                        {formatDurationMs(r.runMs)} +{" "}
+                                        {r.bonusMinutes}m ={" "}
+                                        <b className="text-emerald-400">
+                                            {formatDurationMs(r.totalMs)}
+                                        </b>
+                                    </span>
+                                </div>
+                            ))}
+                            {$session.rounds.length > bestByTeam.length && (
+                                <div className="pt-1 border-t border-border/50 space-y-1">
+                                    <div className="text-[11px] font-semibold text-muted-foreground">
+                                        {isDe ? "Alle Runden:" : "All Runs:"}
                                     </div>
-                                ))}
+                                    {$session.rounds.map((r) => (
+                                        <div
+                                            key={r.id}
+                                            className="flex items-center justify-between text-[11px] text-muted-foreground"
+                                        >
+                                            <span>{r.hiderName}</span>
+                                            <span className="font-mono">
+                                                {formatDurationMs(r.totalMs)}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>

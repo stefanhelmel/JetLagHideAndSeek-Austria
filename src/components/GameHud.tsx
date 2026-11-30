@@ -2,6 +2,7 @@ import { useStore } from "@nanostores/react";
 import * as turf from "@turf/turf";
 import {
     AlertTriangle,
+    BellRing,
     BookOpen,
     Camera,
     Clock,
@@ -18,6 +19,8 @@ import {
     Timer,
     TrainFront,
     Unlock,
+    Volume2,
+    VolumeX,
     X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -26,6 +29,11 @@ import { toast } from "react-toastify";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+    activeGameAlert,
+    alertSoundEnabled,
+    dismissGameAlert,
+} from "@/lib/alerts";
 import {
     AUSTRIA_PRESETS,
     findNearestBundledStation,
@@ -63,7 +71,9 @@ import { cardMode, hiderDeckState, playPowerupCard } from "@/lib/deck";
 import {
     formatDurationMs,
     gameSession,
+    getCurrentHiderTeam,
     getCurrentRunMs,
+    recordLocalQuestionAsked,
     setGameSizeRule,
     useGameTimers,
 } from "@/lib/game-session";
@@ -130,10 +140,16 @@ export const GameHud = () => {
     const $session = useStore(gameSession);
     const $deckState = useStore(hiderDeckState);
     const $cardMode = useStore(cardMode);
+    const $activeAlert = useStore(activeGameAlert);
+    const $soundOn = useStore(alertSoundEnabled);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang, toggleLang, t, fmt } = useI18n();
     const isDe = lang === "de";
+
+    const currentHiderTeam = getCurrentHiderTeam($session);
+    const phaseBlocksQuestions =
+        $session.phase === "hiding_period" || $session.phase === "moving";
 
     const [radiusPopoverOpen, setRadiusPopoverOpen] = useState(false);
     const [stationPickerOpen, setStationPickerOpen] = useState(false);
@@ -285,11 +301,42 @@ export const GameHud = () => {
             titleEn?: string;
         },
     ) => {
+        if ($session.phase === "hiding_period") {
+            toast.warn(
+                isDe
+                    ? "Versteckzeit läuft noch! Fragen erst nach Start der Suche erlaubt."
+                    : "Hiding period still active! Wait until seeking starts.",
+            );
+            return;
+        }
+        if ($session.phase === "moving") {
+            toast.warn(
+                isDe
+                    ? "Move-Phase aktiv! Während der Verstecker umzieht, sind keine Fragen erlaubt."
+                    : "Move phase active! Cannot ask questions while hider relocates.",
+            );
+            return;
+        }
         const parsed = questionSchema.parse(rawQuestion);
         if ($room.connected && $role === "seeker") {
             await askQuestionInRoom(parsed, meta);
         } else {
             addQuestion(parsed);
+            if (meta?.catalogId && meta?.category) {
+                const { askCount } = recordLocalQuestionAsked({
+                    catalogId: meta.catalogId,
+                    category: meta.category,
+                    titleDe: meta.titleDe || parsed.id,
+                    titleEn: meta.titleEn || parsed.id,
+                });
+                if (askCount > 1) {
+                    toast.warn(
+                        isDe
+                            ? `⚠️ Wiederholungsfrage (${askCount}× Preis)!`
+                            : `⚠️ Re-asked question (${askCount}× cost)!`,
+                    );
+                }
+            }
         }
     };
 
@@ -539,9 +586,15 @@ export const GameHud = () => {
                                 ? "bg-rose-600 text-white"
                                 : $session.phase === "moving"
                                   ? "bg-amber-600 text-white"
-                                  : "bg-slate-800 text-emerald-300 hover:bg-slate-700"
+                                  : $session.phase === "hiding_period"
+                                    ? "bg-indigo-600 text-white"
+                                    : "bg-slate-800 text-emerald-300 hover:bg-slate-700"
                         }`}
-                        title={isDe ? "Runde & Timer" : "Round & Timers"}
+                        title={
+                            isDe
+                                ? `Runde & Timer · Verstecker: ${currentHiderTeam?.name || "Team 1"}`
+                                : `Round & Timers · Hider: ${currentHiderTeam?.name || "Team 1"}`
+                        }
                     >
                         <Timer className="h-3.5 w-3.5" />
                         <span>{timerPillText}</span>
@@ -677,6 +730,93 @@ export const GameHud = () => {
                         </button>
                     </div>
                 )}
+
+                {/* Hiding Period / Move Phase Persistent Countdown Banner */}
+                {$session.phase === "hiding_period" &&
+                    $session.hidingPeriodEndsAt && (
+                        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-indigo-500/80 bg-indigo-950/95 px-3 py-1.5 text-xs text-indigo-100 shadow-lg backdrop-blur">
+                            <Clock className="h-4 w-4 text-indigo-300 animate-pulse" />
+                            <span>
+                                {$role === "hider"
+                                    ? isDe
+                                        ? `Versteckzeit (${currentHiderTeam?.name || "Hider"}): ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Zu deiner Station fahren & GPS sperren!`
+                                        : `Hiding Period (${currentHiderTeam?.name || "Hider"}): ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Head to station & lock GPS!`
+                                    : isDe
+                                      ? `Versteckzeit: ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Am Start warten! Fragen gesperrt.`
+                                      : `Hiding Period: ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Wait at start! Questions locked.`}
+                            </span>
+                        </div>
+                    )}
+
+                {$session.phase === "moving" && $session.moveEndsAt && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-500/80 bg-amber-950/95 px-3 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur">
+                        <TrainFront className="h-4 w-4 text-amber-300 animate-pulse" />
+                        <span>
+                            {isDe
+                                ? `MOVE (${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}): Verstecker wechselt Station (war bei ${$session.lastMoveStationName || "?"}) — Sucher anhalten!`
+                                : `MOVE (${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}): Hider relocating (was at ${$session.lastMoveStationName || "?"}) — Seekers pause!`}
+                        </span>
+                    </div>
+                )}
+
+                {/* Live Event Alert Banner (Curse, Veto, Randomize, Move, Phase, Question) */}
+                {$activeAlert && (
+                    <div
+                        className={`pointer-events-auto w-full max-w-md rounded-xl border-2 p-2.5 text-xs shadow-2xl backdrop-blur ${
+                            $activeAlert.kind === "curse"
+                                ? "border-rose-500 bg-rose-950/95 text-rose-100"
+                                : $activeAlert.kind === "veto" ||
+                                    $activeAlert.kind === "randomize"
+                                  ? "border-amber-500 bg-amber-950/95 text-amber-100"
+                                  : $activeAlert.kind === "move"
+                                    ? "border-orange-500 bg-orange-950/95 text-orange-100"
+                                    : $activeAlert.kind === "phase"
+                                      ? "border-emerald-500 bg-emerald-950/95 text-emerald-100"
+                                      : "border-sky-500 bg-slate-900/95 text-sky-100"
+                        }`}
+                    >
+                        <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2">
+                                <BellRing className="h-4 w-4 shrink-0 mt-0.5 animate-bounce" />
+                                <div className="space-y-0.5">
+                                    <div className="font-bold text-sm">
+                                        {isDe
+                                            ? $activeAlert.titleDe
+                                            : $activeAlert.titleEn}
+                                    </div>
+                                    <p className="opacity-90 leading-snug">
+                                        {isDe
+                                            ? $activeAlert.messageDe
+                                            : $activeAlert.messageEn}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        alertSoundEnabled.set(!$soundOn)
+                                    }
+                                    className="rounded p-1 hover:bg-white/10"
+                                    title={isDe ? "Ton an/aus" : "Mute/Unmute"}
+                                >
+                                    {$soundOn ? (
+                                        <Volume2 className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <VolumeX className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => dismissGameAlert()}
+                                    className="rounded bg-white/15 px-2 py-0.5 font-semibold hover:bg-white/25"
+                                >
+                                    OK
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
             </div>
 
             {/* Bottom HUD */}
@@ -740,6 +880,14 @@ export const GameHud = () => {
                                                     {formatDurationMs(
                                                         deadlineLeft,
                                                     )}
+                                                </Badge>
+                                            )}
+                                            {(item.askCount ?? 1) > 1 && (
+                                                <Badge
+                                                    variant="outline"
+                                                    className="border-amber-400 text-amber-300 text-[10px]"
+                                                >
+                                                    {item.askCount}× Preis
                                                 </Badge>
                                             )}
                                             <Badge
@@ -920,17 +1068,27 @@ export const GameHud = () => {
                 {/* Radius Quick Chip Popover */}
                 {radiusPopoverOpen && $role !== "hider" && (
                     <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/95 p-2 text-white shadow-xl backdrop-blur">
-                        {quickRadarOptions.map((km) => (
-                            <Button
-                                key={km}
-                                size="sm"
-                                variant="secondary"
-                                className="h-8 px-2.5 text-xs font-semibold"
-                                onClick={() => void handleQuickRadar(km)}
-                            >
-                                {km < 1 ? `${km * 1000} m` : `${km} km`}
-                            </Button>
-                        ))}
+                        {quickRadarOptions.map((km) => {
+                            const cid = `radar-${km === 0.5 ? "500m" : `${km}km`}`;
+                            const asked = $session.askedCounts[cid] ?? 0;
+                            return (
+                                <Button
+                                    key={km}
+                                    size="sm"
+                                    disabled={phaseBlocksQuestions}
+                                    variant="secondary"
+                                    className={`h-8 px-2.5 text-xs font-semibold ${
+                                        asked > 0
+                                            ? "border border-amber-500/80 text-amber-300"
+                                            : ""
+                                    }`}
+                                    onClick={() => void handleQuickRadar(km)}
+                                >
+                                    {km < 1 ? `${km * 1000} m` : `${km} km`}
+                                    {asked > 0 ? ` (${asked + 1}×)` : ""}
+                                </Button>
+                            );
+                        })}
                         <Button
                             size="sm"
                             variant="ghost"
@@ -1243,6 +1401,93 @@ export const GameHud = () => {
                                 {isDe ? "Regeln" : "Rules"}
                             </span>
                         </Button>
+                    </div>
+                )}
+
+                {/* Hiding Period / Move Phase Persistent Countdown Banner */}
+                {$session.phase === "hiding_period" &&
+                    $session.hidingPeriodEndsAt && (
+                        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-indigo-500/80 bg-indigo-950/95 px-3 py-1.5 text-xs text-indigo-100 shadow-lg backdrop-blur">
+                            <Clock className="h-4 w-4 text-indigo-300 animate-pulse" />
+                            <span>
+                                {$role === "hider"
+                                    ? isDe
+                                        ? `Versteckzeit (${currentHiderTeam?.name || "Hider"}): ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Zu deiner Station fahren & GPS sperren!`
+                                        : `Hiding Period (${currentHiderTeam?.name || "Hider"}): ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Head to station & lock GPS!`
+                                    : isDe
+                                      ? `Versteckzeit: ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Am Start warten! Fragen gesperrt.`
+                                      : `Hiding Period: ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Wait at start! Questions locked.`}
+                            </span>
+                        </div>
+                    )}
+
+                {$session.phase === "moving" && $session.moveEndsAt && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-500/80 bg-amber-950/95 px-3 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur">
+                        <TrainFront className="h-4 w-4 text-amber-300 animate-pulse" />
+                        <span>
+                            {isDe
+                                ? `MOVE (${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}): Verstecker wechselt Station (war bei ${$session.lastMoveStationName || "?"}) — Sucher anhalten!`
+                                : `MOVE (${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}): Hider relocating (was at ${$session.lastMoveStationName || "?"}) — Seekers pause!`}
+                        </span>
+                    </div>
+                )}
+
+                {/* Live Event Alert Banner (Curse, Veto, Randomize, Move, Phase, Question) */}
+                {$activeAlert && (
+                    <div
+                        className={`pointer-events-auto w-full max-w-md rounded-xl border-2 p-2.5 text-xs shadow-2xl backdrop-blur ${
+                            $activeAlert.kind === "curse"
+                                ? "border-rose-500 bg-rose-950/95 text-rose-100"
+                                : $activeAlert.kind === "veto" ||
+                                    $activeAlert.kind === "randomize"
+                                  ? "border-amber-500 bg-amber-950/95 text-amber-100"
+                                  : $activeAlert.kind === "move"
+                                    ? "border-orange-500 bg-orange-950/95 text-orange-100"
+                                    : $activeAlert.kind === "phase"
+                                      ? "border-emerald-500 bg-emerald-950/95 text-emerald-100"
+                                      : "border-sky-500 bg-slate-900/95 text-sky-100"
+                        }`}
+                    >
+                        <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2">
+                                <BellRing className="h-4 w-4 shrink-0 mt-0.5 animate-bounce" />
+                                <div className="space-y-0.5">
+                                    <div className="font-bold text-sm">
+                                        {isDe
+                                            ? $activeAlert.titleDe
+                                            : $activeAlert.titleEn}
+                                    </div>
+                                    <p className="opacity-90 leading-snug">
+                                        {isDe
+                                            ? $activeAlert.messageDe
+                                            : $activeAlert.messageEn}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        alertSoundEnabled.set(!$soundOn)
+                                    }
+                                    className="rounded p-1 hover:bg-white/10"
+                                    title={isDe ? "Ton an/aus" : "Mute/Unmute"}
+                                >
+                                    {$soundOn ? (
+                                        <Volume2 className="h-3.5 w-3.5" />
+                                    ) : (
+                                        <VolumeX className="h-3.5 w-3.5" />
+                                    )}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => dismissGameAlert()}
+                                    className="rounded bg-white/15 px-2 py-0.5 font-semibold hover:bg-white/25"
+                                >
+                                    OK
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 )}
             </div>

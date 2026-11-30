@@ -432,6 +432,7 @@ export const playerNickname = persistentAtom<string>(
     "jetlag_at_nickname",
     "",
 );
+export const myTeamId = persistentAtom<string>("jetlag_at_myTeamId", "");
 
 export interface GpsPoint {
     latitude: number;
