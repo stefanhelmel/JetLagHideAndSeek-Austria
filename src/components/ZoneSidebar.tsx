@@ -18,6 +18,11 @@ import {
     SidebarMenuItem,
 } from "@/components/ui/sidebar-r";
 import {
+    loadAustriaRailStations,
+    loadBundledStationsForPreset,
+    loadViennaUBahnStations,
+} from "@/lib/austria-data";
+import {
     animateMapMovements,
     autoZoom,
     customStations as customStationsAtom,
@@ -506,6 +511,32 @@ export const ZoneSidebar = () => {
         stations,
     ]);
 
+    const loadOfflineStations = async (
+        mode: "vienna-ubahn" | "vienna-all" | "austria-rail",
+    ) => {
+        try {
+            const fc =
+                mode === "vienna-ubahn"
+                    ? await loadViennaUBahnStations()
+                    : mode === "vienna-all"
+                      ? await loadBundledStationsForPreset("vienna")
+                      : await loadAustriaRailStations();
+            const list = fc.features.map((f) => ({
+                id: f.properties.id,
+                name: f.properties.name,
+                lat: f.geometry.coordinates[1],
+                lng: f.geometry.coordinates[0],
+            }));
+            customStationsAtom.set(list);
+            includeDefaultStationsAtom.set(false);
+            useCustomStationsAtom.set(true);
+            displayHidingZones.set(true);
+            toast.success(`${list.length} Offline-Stationen geladen`);
+        } catch {
+            toast.error("Fehler beim Laden der Offline-Stationen");
+        }
+    };
+
     return (
         <Sidebar side="right">
             <div className="flex items-center justify-between">
@@ -762,10 +793,100 @@ export const ZoneSidebar = () => {
                                 </>
                             )}
                             <SidebarMenuItem className={MENU_ITEM_CLASSNAME}>
+                                <div className="flex flex-col gap-1.5 w-full mb-2">
+                                    <div className="flex flex-wrap gap-1">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700"
+                                            disabled={$isLoading}
+                                            onClick={() =>
+                                                void loadOfflineStations(
+                                                    "vienna-ubahn",
+                                                )
+                                            }
+                                        >
+                                            Wien U-Bahn (Offline)
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700"
+                                            disabled={$isLoading}
+                                            onClick={() =>
+                                                void loadOfflineStations(
+                                                    "vienna-all",
+                                                )
+                                            }
+                                        >
+                                            Wien U+S-Bahn (Offline)
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700"
+                                            disabled={$isLoading}
+                                            onClick={() =>
+                                                void loadOfflineStations(
+                                                    "austria-rail",
+                                                )
+                                            }
+                                        >
+                                            Österreich ÖBB (Offline)
+                                        </Button>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 text-xs"
+                                            onClick={() =>
+                                                displayHidingZonesOptions.set([
+                                                    "[railway=station]",
+                                                    "[station=subway]",
+                                                ])
+                                            }
+                                        >
+                                            U-Bahn + S-Bahn
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 text-xs"
+                                            onClick={() =>
+                                                displayHidingZonesOptions.set([
+                                                    "[station=subway]",
+                                                ])
+                                            }
+                                        >
+                                            Nur U-Bahn
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 text-xs"
+                                            onClick={() =>
+                                                displayHidingZonesOptions.set([
+                                                    "[station=subway]",
+                                                    "[railway=tram_stop]",
+                                                ])
+                                            }
+                                        >
+                                            U-Bahn + Bim
+                                        </Button>
+                                    </div>
+                                </div>
                                 <MultiSelect
                                     options={[
                                         {
-                                            label: "Railway Stations",
+                                            label: "U-Bahn (Wiener Linien)",
+                                            value: "[station=subway]",
+                                        },
+                                        {
+                                            label: "Railway / S-Bahn / ÖBB Stations",
                                             value: "[railway=station]",
                                         },
                                         {

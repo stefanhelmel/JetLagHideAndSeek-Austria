@@ -38,6 +38,8 @@ export interface AdditionalMapGeoLocations {
 export enum QuestionSpecificLocation {
     McDonalds = '["brand:wikidata"="Q38076"]',
     Seven11 = '["brand:wikidata"="Q259340"]',
+    SupermarketAT = '["shop"="supermarket"]["brand"~"BILLA|SPAR|HOFER|Lidl|Penny",i]',
+    UBahn = '["station"="subway"]',
 }
 
 export enum CacheType {

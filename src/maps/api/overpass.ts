@@ -5,6 +5,11 @@ import osmtogeojson from "osmtogeojson";
 import { toast } from "react-toastify";
 
 import {
+    findLocalAdminBoundary,
+    getAssetUrl,
+    loadPresetBoundary,
+} from "@/lib/austria-data";
+import {
     additionalMapGeoLocations,
     mapGeoLocation,
     overpassCustomHost,
@@ -159,6 +164,14 @@ export const findAdminBoundary = async (
     longitude: number,
     adminLevel: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10,
 ) => {
+    const localMatch = await findLocalAdminBoundary(
+        latitude,
+        longitude,
+        adminLevel,
+    );
+    if (localMatch) {
+        return localMatch;
+    }
     const query = `
 [out:json];
 is_in(${latitude}, ${longitude})->.a;
@@ -172,7 +185,7 @@ out geom;
 
 export const fetchCoastline = async () => {
     const response = await cacheFetch(
-        import.meta.env.BASE_URL + "/coastline50.geojson",
+        getAssetUrl("coastline50.geojson"),
         "Fetching coastline data...",
         CacheType.PERMANENT_CACHE,
     );
@@ -354,14 +367,19 @@ out ${outType};
 export const findPlacesSpecificInZone = async (
     location: `${QuestionSpecificLocation}`,
 ) => {
+    const labelMap: Record<string, string> = {
+        '["brand:wikidata"="Q38076"]': "McDonald's",
+        '["brand:wikidata"="Q259340"]': "7-Elevens",
+        '["shop"="supermarket"]["brand"~"BILLA|SPAR|HOFER|Lidl|Penny",i]':
+            "Supermarkets (Billa/Spar/Hofer)",
+        '["station"="subway"]': "U-Bahn Stations",
+    };
+    const label = labelMap[location] || "locations";
     const locations = (
         await findPlacesInZone(
             location,
-            `Finding ${
-                location === '["brand:wikidata"="Q38076"]'
-                    ? "McDonald's"
-                    : "7-Elevens"
-            }...`,
+            `Finding ${label}...`,
+            location === '["station"="subway"]' ? "node" : "nwr",
         )
     ).elements;
     return turf.featureCollection(
@@ -397,14 +415,29 @@ export const nearestToQuestion = async (
 };
 
 export const determineMapBoundaries = async () => {
+    const primary = mapGeoLocation.get();
+    const extras = additionalMapGeoLocations.get();
+    if (extras.length === 0) {
+        try {
+            if (primary.properties?.osm_id === 109166) {
+                return await loadPresetBoundary("vienna");
+            }
+            if (primary.properties?.osm_id === 16239) {
+                return await loadPresetBoundary("austria");
+            }
+        } catch {
+            // Fall back to Overpass if local GeoJSON fails
+        }
+    }
+
     const mapGeoDatum = await Promise.all(
         [
             {
-                location: mapGeoLocation.get(),
+                location: primary,
                 added: true,
                 base: true,
             },
-            ...additionalMapGeoLocations.get(),
+            ...extras,
         ].map(async (location) => ({
             added: location.added,
             data: await determineGeoJSON(

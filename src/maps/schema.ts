@@ -107,12 +107,12 @@ const getDefaultUnit = () => {
     try {
         return defaultUnit.get();
     } catch {
-        return "miles";
+        return "kilometers";
     }
 };
 
 const radiusQuestionSchema = ordinaryBaseQuestionSchema.extend({
-    radius: z.number().min(0, "You cannot have a negative radius").default(50),
+    radius: z.number().min(0, "You cannot have a negative radius").default(1),
     unit: unitsSchema.default(getDefaultUnit),
     within: z.boolean().default(true),
 });
@@ -209,6 +209,9 @@ const ordinaryMatchingQuestionSchema = baseMatchingQuestionSchema.extend({
     type: z
         .union([
             z
+                .literal("vienna-district")
+                .describe("Same Vienna District (Gemeindebezirk)"),
+            z
                 .literal("airport")
                 .describe("Commercial Airport In Zone Question"),
             z
@@ -246,7 +249,7 @@ const ordinaryMatchingQuestionSchema = baseMatchingQuestionSchema.extend({
                 .literal("park-full")
                 .describe("Park Question (Small+Medium Games)"),
         ])
-        .default("airport"),
+        .default("vienna-district"),
 });
 
 const zoneMatchingQuestionsSchema = baseMatchingQuestionSchema.extend({
@@ -270,7 +273,7 @@ const zoneMatchingQuestionsSchema = baseMatchingQuestionSchema.extend({
                 z.literal(10),
             ]),
         })
-        .default(() => ({ adminLevel: 3 }) as { adminLevel: 3 }),
+        .default(() => ({ adminLevel: 9 }) as { adminLevel: 9 }),
 });
 
 const homeGameMatchingQuestionsSchema = baseMatchingQuestionSchema.extend({
@@ -369,7 +372,7 @@ const ordinaryMeasuringQuestionSchema = baseMeasuringQuestionSchema.extend({
                 .literal("park-full")
                 .describe("Park Question (Small+Medium Games)"),
         ])
-        .default("coastline"),
+        .default("admin-measure"),
     cat: z
         .object({
             adminLevel: z.union([
@@ -390,6 +393,10 @@ const ordinaryMeasuringQuestionSchema = baseMeasuringQuestionSchema.extend({
 
 const hidingZoneMeasuringQuestionsSchema = baseMeasuringQuestionSchema.extend({
     type: z.union([
+        z.literal("ubahn-station").describe("U-Bahn Station Question"),
+        z
+            .literal("supermarket-at")
+            .describe("Supermarket (Billa/Spar/Hofer) Question"),
         z.literal("mcdonalds").describe("McDonald's Question"),
         z.literal("seven11").describe("7-Eleven Question"),
         z.literal("rail-measure").describe("Train Station Question"),

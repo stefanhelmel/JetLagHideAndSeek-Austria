@@ -11,12 +11,16 @@ import {
     DialogTrigger,
 } from "@/components/ui/dialog";
 import { SidebarMenuButton } from "@/components/ui/sidebar-l";
+import { AUSTRIA_PRESETS } from "@/lib/austria-data";
 import {
     addQuestion,
     defaultCustomQuestions,
+    gamePreset,
     isLoading,
     leafletMapContext,
+    myGpsLocation,
 } from "@/lib/context";
+import { useI18n } from "@/lib/i18n";
 
 export const AddQuestionDialog = ({
     children,
@@ -24,34 +28,66 @@ export const AddQuestionDialog = ({
     children: React.ReactNode;
 }) => {
     const $isLoading = useStore(isLoading);
+    const { t } = useI18n();
     const [open, setOpen] = React.useState(false);
 
-    const runAddRadius = () => {
+    const getAnchor = () => {
+        const gps = myGpsLocation.get();
+        if (gps) return { lat: gps.latitude, lng: gps.longitude };
         const map = leafletMapContext.get();
-        if (!map) return false;
-        const center = map.getCenter();
+        if (!map) return null;
+        const c = map.getCenter();
+        return { lat: c.lat, lng: c.lng };
+    };
+
+    const runAddViennaDistrict = () => {
+        const anchor = getAnchor();
+        if (!anchor) return false;
+        addQuestion({
+            id: "matching",
+            data: {
+                lat: anchor.lat,
+                lng: anchor.lng,
+                type: "vienna-district",
+                same: true,
+            },
+        });
+        return true;
+    };
+
+    const runAddRadius = () => {
+        const anchor = getAnchor();
+        if (!anchor) return false;
         addQuestion({
             id: "radius",
-            data: { lat: center.lat, lng: center.lng },
+            data: { lat: anchor.lat, lng: anchor.lng },
         });
         return true;
     };
 
     const runAddThermometer = () => {
-        const map = leafletMapContext.get();
-        if (!map) return false;
-        const center = map.getCenter();
-        const destination = turf.destination([center.lng, center.lat], 5, 90, {
-            units: "miles",
-        });
+        const anchor = getAnchor();
+        if (!anchor) return false;
+        const spacingKm =
+            gamePreset.get() === "austria"
+                ? AUSTRIA_PRESETS.austria.defaultThermometerKm
+                : AUSTRIA_PRESETS.vienna.defaultThermometerKm;
+        const destination = turf.destination(
+            [anchor.lng, anchor.lat],
+            spacingKm,
+            90,
+            {
+                units: "kilometers",
+            },
+        );
 
         addQuestion({
             id: "thermometer",
             data: {
-                latA: center.lat,
-                lngB: center.lng,
+                latA: anchor.lat,
+                lngA: anchor.lng,
                 latB: destination.geometry.coordinates[1],
-                lngA: destination.geometry.coordinates[0],
+                lngB: destination.geometry.coordinates[0],
             },
         });
 
@@ -59,45 +95,42 @@ export const AddQuestionDialog = ({
     };
 
     const runAddTentacles = () => {
-        const map = leafletMapContext.get();
-        if (!map) return false;
-        const center = map.getCenter();
+        const anchor = getAnchor();
+        if (!anchor) return false;
         addQuestion({
             id: "tentacles",
             data: defaultCustomQuestions.get()
                 ? {
-                      lat: center.lat,
-                      lng: center.lng,
+                      lat: anchor.lat,
+                      lng: anchor.lng,
                       locationType: "custom",
                       places: [],
                   }
-                : { lat: center.lat, lng: center.lng },
+                : { lat: anchor.lat, lng: anchor.lng },
         });
         return true;
     };
 
     const runAddMatching = () => {
-        const map = leafletMapContext.get();
-        if (!map) return false;
-        const center = map.getCenter();
+        const anchor = getAnchor();
+        if (!anchor) return false;
         addQuestion({
             id: "matching",
             data: defaultCustomQuestions.get()
-                ? { lat: center.lat, lng: center.lng, type: "custom-points" }
-                : { lat: center.lat, lng: center.lng },
+                ? { lat: anchor.lat, lng: anchor.lng, type: "custom-points" }
+                : { lat: anchor.lat, lng: anchor.lng },
         });
         return true;
     };
 
     const runAddMeasuring = () => {
-        const map = leafletMapContext.get();
-        if (!map) return false;
-        const center = map.getCenter();
+        const anchor = getAnchor();
+        if (!anchor) return false;
         addQuestion({
             id: "measuring",
             data: defaultCustomQuestions.get()
-                ? { lat: center.lat, lng: center.lng, type: "custom-measure" }
-                : { lat: center.lat, lng: center.lng },
+                ? { lat: anchor.lat, lng: anchor.lng, type: "custom-measure" }
+                : { lat: anchor.lat, lng: anchor.lng },
         });
         return true;
     };
@@ -139,12 +172,19 @@ export const AddQuestionDialog = ({
         <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>{children}</DialogTrigger>
             <DialogContent>
-                <DialogTitle>Add Question</DialogTitle>
-                <DialogDescription>
-                    Select which question type you would like to add.
-                </DialogDescription>
+                <DialogTitle>{t.addQuestion}</DialogTitle>
+                <DialogDescription>{t.addQuestionDesc}</DialogDescription>
 
                 <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <SidebarMenuButton
+                        className="bg-blue-700/80 hover:bg-blue-700 text-white sm:col-span-2 justify-center"
+                        onClick={() => {
+                            if (runAddViennaDistrict()) setOpen(false);
+                        }}
+                        disabled={$isLoading}
+                    >
+                        {t.sameViennaDistrict} ({t.sameViennaDistrictDesc})
+                    </SidebarMenuButton>
                     <SidebarMenuButton
                         onClick={() => {
                             if (runAddRadius()) setOpen(false);
@@ -192,7 +232,7 @@ export const AddQuestionDialog = ({
                         }}
                         disabled={$isLoading}
                     >
-                        Paste Question
+                        {t.pasteQuestion}
                     </SidebarMenuButton>
                 </div>
             </DialogContent>

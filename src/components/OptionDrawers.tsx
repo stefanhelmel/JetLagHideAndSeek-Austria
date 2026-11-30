@@ -1,4 +1,5 @@
 import { useStore } from "@nanostores/react";
+import { Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
 
@@ -9,6 +10,7 @@ import {
     DrawerTitle,
     DrawerTrigger,
 } from "@/components/ui/drawer";
+import { getAssetUrl } from "@/lib/austria-data";
 import {
     additionalMapGeoLocations,
     allowGooglePlusCodes,
@@ -58,6 +60,7 @@ import { OVERPASS_HOSTS } from "@/maps/api/constants";
 import { questionsSchema } from "@/maps/schema";
 
 import { LatitudeLongitude } from "./LatLngPicker";
+import { PlacePicker } from "./PlacePicker";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
@@ -352,13 +355,91 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
         reader.readAsText(file);
     };
 
+    const shareSnapshotUrl = async () => {
+        const hidingZoneString = JSON.stringify($hidingZone);
+        let compressedData;
+        try {
+            compressedData = await compress(hidingZoneString);
+        } catch (error) {
+            console.error("Compression failed:", error);
+            toast.error(`Failed to prepare data for sharing`);
+            return;
+        }
+
+        const baseUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}`;
+        let shareUrl = `${baseUrl}?${HIDING_ZONE_COMPRESSED_URL_PARAM}=${compressedData}`;
+
+        if ($alwaysUsePastebin || shareUrl.length > 2000) {
+            if ($pastebinApiKey) {
+                try {
+                    toast.info("Data is being shared via Pastebin...");
+                    const pastebinUrl = await uploadToPastebin(
+                        $pastebinApiKey,
+                        hidingZoneString,
+                    );
+                    const pasteId = pastebinUrl.substring(
+                        pastebinUrl.lastIndexOf("/") + 1,
+                    );
+                    shareUrl = `${baseUrl}?${PASTEBIN_URL_PARAM}=${pasteId}`;
+                    toast.success(
+                        "Successfully uploaded to Pastebin! URL is ready to be shared.",
+                    );
+                } catch (error) {
+                    console.error("Pastebin upload failed:", error);
+                    toast.warning(
+                        "Pastebin upload failed, falling back to file download.",
+                    );
+                    saveToFile();
+                    return;
+                }
+            } else {
+                toast.info(
+                    "Data is too large for a URL — saving to file instead.",
+                );
+                saveToFile();
+                return;
+            }
+        }
+
+        await shareOrFallback(shareUrl).then((result) => {
+            if (result === false) {
+                return toast.error(
+                    `Clipboard not supported. Try manually copying/pasting: ${shareUrl}`,
+                    { className: "p-0 w-[1000px]" },
+                );
+            }
+
+            if (result === "clipboard") {
+                toast.success("Hiding zone URL copied to clipboard", {
+                    autoClose: 2000,
+                });
+            }
+        });
+    };
+
+    const shareWhatsApp = async () => {
+        try {
+            const compressed = await compress(JSON.stringify($hidingZone));
+            const baseUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}`;
+            const shareUrl = `${baseUrl}?${HIDING_ZONE_COMPRESSED_URL_PARAM}=${compressed}`;
+            if (shareUrl.length > 2000) {
+                toast.info(
+                    "Snapshot too large for URL — use Live Room or Save File.",
+                );
+                return;
+            }
+            window.open(
+                `https://wa.me/?text=${encodeURIComponent(shareUrl)}`,
+                "_blank",
+                "noopener,noreferrer",
+            );
+        } catch {
+            toast.error("Failed to create WhatsApp link");
+        }
+    };
+
     return (
-        <div
-            className={cn(
-                "flex justify-end gap-2 max-[412px]:!mb-4 max-[640px]:overflow-x-auto max-[640px]:w-[85vw] max-[640px]:justify-start max-[640px]:[&>button]:flex-shrink-0 max-[640px]:[&>div]:flex-shrink-0 max-[640px]:pb-1",
-                className,
-            )}
-        >
+        <div className={cn("flex justify-end", className)}>
             <input
                 ref={fileInputRef}
                 type="file"
@@ -370,119 +451,77 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                     e.target.value = "";
                 }}
             />
-            <Button
-                className="shadow-md"
-                onClick={saveToFile}
-                title="Download current hiding zone as a JSON file"
-            >
-                Save File
-            </Button>
-            <Button
-                className="shadow-md"
-                onClick={() => fileInputRef.current?.click()}
-                title="Load a hiding zone from a JSON file"
-            >
-                Load File
-            </Button>
-            <Button
-                className="shadow-md"
-                onClick={async () => {
-                    const hidingZoneString = JSON.stringify($hidingZone);
-                    let compressedData;
-                    try {
-                        compressedData = await compress(hidingZoneString);
-                    } catch (error) {
-                        console.error("Compression failed:", error);
-                        toast.error(`Failed to prepare data for sharing`);
-                        return;
-                    }
-
-                    const baseUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}`;
-                    let shareUrl = `${baseUrl}?${HIDING_ZONE_COMPRESSED_URL_PARAM}=${compressedData}`;
-
-                    if ($alwaysUsePastebin || shareUrl.length > 2000) {
-                        if ($pastebinApiKey) {
-                            try {
-                                toast.info(
-                                    "Data is being shared via Pastebin...",
-                                );
-                                const pastebinUrl = await uploadToPastebin(
-                                    $pastebinApiKey,
-                                    hidingZoneString,
-                                );
-                                const pasteId = pastebinUrl.substring(
-                                    pastebinUrl.lastIndexOf("/") + 1,
-                                );
-                                shareUrl = `${baseUrl}?${PASTEBIN_URL_PARAM}=${pasteId}`;
-                                toast.success(
-                                    "Successfully uploaded to Pastebin! URL is ready to be shared.",
-                                );
-                            } catch (error) {
-                                console.error("Pastebin upload failed:", error);
-                                toast.warning(
-                                    "Pastebin upload failed, falling back to file download.",
-                                );
-                                saveToFile();
-                                return;
-                            }
-                        } else {
-                            toast.info(
-                                "Data is too large for a URL — saving to file instead.",
-                            );
-                            saveToFile();
-                            return;
-                        }
-                    }
-
-                    // Show platform native share sheet if possible
-                    await shareOrFallback(shareUrl).then((result) => {
-                        console.log(`result ${result}`);
-                        if (result === false) {
-                            return toast.error(
-                                `Clipboard not supported. Try manually copying/pasting: ${shareUrl}`,
-                                { className: "p-0 w-[1000px]" },
-                            );
-                        }
-
-                        if (result === "clipboard") {
-                            toast.success(
-                                "Hiding zone URL copied to clipboard",
-                                {
-                                    autoClose: 2000,
-                                },
-                            );
-                        }
-                    });
-                }}
-                data-tutorial-id="share-questions-button"
-            >
-                Share
-            </Button>
-            <Button
-                className="w-24 shadow-md"
-                onClick={() => {
-                    showTutorial.set(true);
-                }}
-            >
-                Tutorial
-            </Button>
             <Drawer open={isOptionsOpen} onOpenChange={setOptionsOpen}>
-                <DrawerTrigger className="w-24" asChild>
+                <DrawerTrigger asChild>
                     <Button
-                        className="w-24 shadow-md"
+                        size="icon"
+                        variant="secondary"
+                        className="h-10 w-10 rounded-full border border-slate-700 bg-slate-900/90 text-white shadow-lg hover:bg-slate-800"
                         data-tutorial-id="option-questions-button"
+                        title="Options, Export & Custom Region"
                     >
-                        Options
+                        <Settings className="h-4 w-4" />
                     </Button>
                 </DrawerTrigger>
                 <DrawerContent>
                     <div className="flex flex-col items-center gap-4 mb-4">
                         <DrawerHeader>
-                            <DrawerTitle className="text-4xl font-semibold font-poppins">
-                                Options
+                            <DrawerTitle className="text-3xl font-semibold font-poppins">
+                                Options &amp; Tools
                             </DrawerTitle>
                         </DrawerHeader>
-                        <div className="overflow-y-scroll max-h-[40vh] flex flex-col items-center gap-4 max-w-[1000px] px-12">
+                        <div className="overflow-y-scroll max-h-[55vh] flex flex-col items-center gap-4 max-w-[1000px] px-6 sm:px-12">
+                            <div className="w-full max-w-md flex flex-col items-center gap-2">
+                                <Label>Custom Region / Place Search</Label>
+                                <PlacePicker className="w-full" />
+                            </div>
+                            <Separator className="bg-slate-300 w-[280px]" />
+                            <div className="flex flex-wrap justify-center gap-2">
+                                <Button size="sm" onClick={saveToFile}>
+                                    Save File
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    onClick={() =>
+                                        fileInputRef.current?.click()
+                                    }
+                                >
+                                    Load File
+                                </Button>
+                                <Button size="sm" onClick={shareSnapshotUrl}>
+                                    Share URL
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    className="bg-emerald-600 hover:bg-emerald-700"
+                                    onClick={shareWhatsApp}
+                                >
+                                    WhatsApp
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                        setOptionsOpen(false);
+                                        showTutorial.set(true);
+                                    }}
+                                >
+                                    Tutorial
+                                </Button>
+                                <a
+                                    href={getAssetUrl("manual")}
+                                    className="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                                >
+                                    Handbuch / Manual
+                                </a>
+                                <a
+                                    href={getAssetUrl("rules")}
+                                    className="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                                >
+                                    Regelbuch / Rules
+                                </a>
+                            </div>
+                            <Separator className="bg-slate-300 w-[280px]" />
                             <div className="flex flex-row max-[330px]:flex-col gap-4">
                                 <Button
                                     onClick={() => {
@@ -543,6 +582,7 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                                 trigger="Base map style"
                                 options={{
                                     voyager: "CARTO Voyager",
+                                    basemap_at: "basemap.at (Österreich)",
                                     light: "CARTO Light",
                                     dark: "CARTO Dark",
                                     transport: "Thunderforest Transport",

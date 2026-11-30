@@ -1,0 +1,1614 @@
+import mqtt, { type MqttClient } from "mqtt";
+import { atom } from "nanostores";
+import { toast } from "react-toastify";
+
+import { type RegionPresetKey } from "@/lib/austria-data";
+import {
+    applyRegionPreset,
+    autoReplyInRoom,
+    gamePreset,
+    type GpsPoint,
+    hiderMode,
+    peerSeekerLocations,
+    pendingIncomingQuestions,
+    playerNickname,
+    playerRole,
+    questions,
+    shareSeekerGps,
+} from "@/lib/context";
+import {
+    cardMode,
+    type CardMode,
+    enqueueQuestionDraw,
+} from "@/lib/deck";
+import {
+    type ActiveCurseState,
+    type ActiveQuestionState,
+    checkAndApplyOverdueQuestion,
+    gameSession,
+    type GameSessionState,
+    getResponseDeadlineMs,
+    hasActiveBlockingCurse,
+    pauseClockState,
+    resumeClockState,
+} from "@/lib/game-session";
+import { formatMsg, getTranslations } from "@/lib/i18n";
+import {
+    GAME_SIZE_CONFIG,
+    OFFICIAL_QUESTIONS,
+    type OfficialQuestionSpec,
+    QUESTION_CATEGORIES,
+    type QuestionCategory,
+    rollRandomUnaskedQuestion,
+} from "@/lib/rules";
+import { evaluateQuestionAgainstHider } from "@/maps/evaluate";
+import { type Question, questionSchema, questionsSchema } from "@/maps/schema";
+
+const ROOM_PREFIXES = ["WIEN", "DONAU", "ALPEN", "PRATER", "GRAZ"];
+const MQTT_BROKERS = [
+    "wss://broker.emqx.io:8084/mqtt",
+    "wss://broker.hivemq.com:8884/mqtt",
+];
+const PBKDF2_SALT = "jetlag-at-v1";
+
+export interface RoomPeer {
+    id: string;
+    name: string;
+    role: "seeker" | "hider" | "solo";
+    lastSeen: number;
+}
+
+export interface RoomState {
+    connected: boolean;
+    status: "disconnected" | "connecting" | "local" | "mqtt";
+    roomCode: string;
+    topicHash: string;
+    brokerUrl: string | null;
+    peers: Record<string, RoomPeer>;
+    pendingRequestIds: string[];
+}
+
+export const roomState = atom<RoomState>({
+    connected: false,
+    status: "disconnected",
+    roomCode: "",
+    topicHash: "",
+    brokerUrl: null,
+    peers: {},
+    pendingRequestIds: [],
+});
+
+export interface EncryptedEnvelope {
+    v: 1;
+    iv: string;
+    ct: string;
+}
+
+type RoomMessageBody =
+    | {
+          type: "HELLO";
+          name: string;
+          role: "seeker" | "hider" | "solo";
+      }
+    | {
+          type: "SYNC_REQUEST";
+      }
+    | {
+          type: "SYNC_STATE";
+          preset: RegionPresetKey | "custom";
+          questions: Question[];
+          session?: GameSessionState;
+          cardMode?: CardMode;
+      }
+    | {
+          type: "GAME_SESSION_SYNC";
+          session: GameSessionState;
+          cardMode: CardMode;
+      }
+    | {
+          type: "SEEKER_LOCATION";
+          name: string;
+          latitude: number;
+          longitude: number;
+          accuracy?: number;
+          updatedAt: number;
+      }
+    | {
+          type: "QUESTION_ASK";
+          requestId: string;
+          askedBy: string;
+          catalogId?: string;
+          category?: QuestionCategory;
+          titleDe?: string;
+          titleEn?: string;
+          askCount?: number;
+          deadlineAt?: number;
+          question: Question;
+      }
+    | {
+          type: "QUESTION_ANSWER";
+          requestId: string;
+          catalogId?: string;
+          category?: QuestionCategory;
+          titleDe?: string;
+          titleEn?: string;
+          askedBy?: string;
+          askCount?: number;
+          answeredQuestion: Question;
+          summaryDe: string;
+          summaryEn: string;
+      }
+    | {
+          type: "PHOTO_QUESTION_ASK";
+          requestId: string;
+          askedBy: string;
+          catalogId: string;
+          titleDe: string;
+          titleEn: string;
+          askCount: number;
+          deadlineAt: number;
+      }
+    | {
+          type: "PHOTO_QUESTION_ANSWER";
+          requestId: string;
+          catalogId: string;
+          titleDe: string;
+          titleEn: string;
+          askedBy: string;
+          askCount: number;
+          photoDataUrl?: string;
+          cannotAnswer?: boolean;
+          sentViaWhatsApp?: boolean;
+          summaryDe: string;
+          summaryEn: string;
+      }
+    | {
+          type: "QUESTION_VETO";
+          requestId: string;
+          catalogId: string;
+          category: QuestionCategory;
+          titleDe: string;
+          titleEn: string;
+          askedBy: string;
+      }
+    | {
+          type: "QUESTION_RANDOMIZE";
+          requestId: string;
+          oldCatalogId: string;
+          newSpec: OfficialQuestionSpec;
+      }
+    | {
+          type: "CURSE_CAST";
+          curse: ActiveCurseState;
+          bannedCatalogIds?: string[];
+          spottyMemoryDisabledCategory?: QuestionCategory | null;
+      }
+    | {
+          type: "CURSE_CLEARED";
+          curseEntryId: string;
+      }
+    | {
+          type: "MOVE_PLAYED";
+          originalStationName: string;
+          moveEndsAt: number;
+      };
+
+type RoomEnvelope = {
+    msgId: string;
+    senderId: string;
+    ts: number;
+    body: RoomMessageBody;
+};
+
+const PRIVATE_FORBIDDEN_KEYS = new Set([
+    "hiderMode",
+    "hiderAnchorStation",
+    "isHiderMode",
+    "hiderCoords",
+    "hiderLatitude",
+    "hiderLongitude",
+    "privateDetailsDe",
+    "privateDetailsEn",
+    "pendingIncomingQuestions",
+    "hand",
+    "deck",
+    "discard",
+    "hiderDeckState",
+    "activeBatch",
+    "pendingQueue",
+]);
+
+export function sanitizeStateForBroadcast<T>(value: T): T {
+    if (value === null || typeof value !== "object") {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map((item) => sanitizeStateForBroadcast(item)) as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (PRIVATE_FORBIDDEN_KEYS.has(k)) continue;
+        clean[k] = sanitizeStateForBroadcast(v);
+    }
+    return clean as T;
+}
+
+export function normalizeRoomCode(code: string): string {
+    return code.trim().toUpperCase().replace(/\s+/g, "-");
+}
+
+export function generateRoomCode(): string {
+    const prefix =
+        ROOM_PREFIXES[Math.floor(Math.random() * ROOM_PREFIXES.length)];
+    const digits = String(Math.floor(1000 + Math.random() * 9000));
+    return `${prefix}-${digits}`;
+}
+
+function getSubtle(): SubtleCrypto {
+    if (typeof globalThis.crypto?.subtle === "undefined") {
+        throw new Error("Web Crypto Subtle API unavailable");
+    }
+    return globalThis.crypto.subtle;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+    if (typeof Buffer !== "undefined") {
+        return Buffer.from(bytes).toString("base64");
+    }
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+    if (typeof Buffer !== "undefined") {
+        return new Uint8Array(Buffer.from(b64, "base64"));
+    }
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+    }
+    return out;
+}
+
+export async function deriveTopicHash(roomCode: string): Promise<string> {
+    const normalized = normalizeRoomCode(roomCode);
+    const data = new TextEncoder().encode(`topic:${PBKDF2_SALT}:${normalized}`);
+    const hashBuffer = await getSubtle().digest("SHA-256", data);
+    const bytes = new Uint8Array(hashBuffer);
+    return Array.from(bytes.slice(0, 8))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+}
+
+export async function deriveRoomKey(roomCode: string): Promise<CryptoKey> {
+    const normalized = normalizeRoomCode(roomCode);
+    const subtle = getSubtle();
+    const keyMaterial = await subtle.importKey(
+        "raw",
+        new TextEncoder().encode(normalized),
+        "PBKDF2",
+        false,
+        ["deriveKey"],
+    );
+    return subtle.deriveKey(
+        {
+            name: "PBKDF2",
+            salt: new TextEncoder().encode(PBKDF2_SALT),
+            iterations: 100_000,
+            hash: "SHA-256",
+        },
+        keyMaterial,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"],
+    );
+}
+
+export async function encryptPayload(
+    payload: unknown,
+    roomCode: string,
+): Promise<EncryptedEnvelope> {
+    const key = await deriveRoomKey(roomCode);
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(
+        JSON.stringify(sanitizeStateForBroadcast(payload)),
+    );
+    const cipherBuffer = await getSubtle().encrypt(
+        { name: "AES-GCM", iv: iv as Uint8Array<ArrayBuffer> },
+        key,
+        encoded,
+    );
+    return {
+        v: 1,
+        iv: bytesToBase64(iv),
+        ct: bytesToBase64(new Uint8Array(cipherBuffer)),
+    };
+}
+
+export async function decryptPayload<T>(
+    envelope: EncryptedEnvelope,
+    roomCode: string,
+): Promise<T> {
+    if (!envelope || envelope.v !== 1 || !envelope.iv || !envelope.ct) {
+        throw new Error("Invalid encrypted envelope");
+    }
+    const key = await deriveRoomKey(roomCode);
+    const iv = base64ToBytes(envelope.iv);
+    const ct = base64ToBytes(envelope.ct);
+    const plainBuffer = await getSubtle().decrypt(
+        { name: "AES-GCM", iv: iv as Uint8Array<ArrayBuffer> },
+        key,
+        ct as Uint8Array<ArrayBuffer>,
+    );
+    const json = new TextDecoder().decode(plainBuffer);
+    return JSON.parse(json) as T;
+}
+
+const mySenderId =
+    typeof globalThis.crypto?.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : `player-${Math.random().toString(36).slice(2, 10)}`;
+
+function inferCategoryFromQuestion(q: Question): QuestionCategory {
+    if (q.id === "radius") return "radar";
+    return q.id;
+}
+
+function finalizeAnsweredQuestionInSession(params: {
+    requestId: string;
+    catalogId: string;
+    category: QuestionCategory;
+    titleDe: string;
+    titleEn: string;
+    askedBy: string;
+    askCount: number;
+    summaryDe: string;
+    summaryEn: string;
+    photoDataUrl?: string;
+    vetoed?: boolean;
+}) {
+    const now = Date.now();
+    checkAndApplyOverdueQuestion(now);
+    let cur = gameSession.get();
+
+    const wasOverdue =
+        cur.activeQuestion?.requestId === params.requestId &&
+        cur.activeQuestion.overdueForfeited;
+
+    // Resume clock if it had been paused due to overdue unanswered question
+    if (
+        wasOverdue &&
+        (cur.phase === "seeking" || cur.phase === "endgame")
+    ) {
+        cur = resumeClockState(cur, now);
+    }
+
+    const nextAskedCounts = {
+        ...cur.askedCounts,
+        [params.catalogId]:
+            (cur.askedCounts[params.catalogId] ?? 0) + 1,
+    };
+
+    const nextLog = [
+        {
+            id: params.requestId,
+            catalogId: params.catalogId,
+            category: params.category,
+            titleDe: params.titleDe,
+            titleEn: params.titleEn,
+            askedBy: params.askedBy,
+            answerSummaryDe: params.summaryDe,
+            answerSummaryEn: params.summaryEn,
+            photoDataUrl: params.photoDataUrl,
+            vetoed: params.vetoed,
+            timestamp: now,
+        },
+        ...cur.questionLog,
+    ];
+
+    gameSession.set({
+        ...cur,
+        activeQuestion: null,
+        askedCounts: nextAskedCounts,
+        questionLog: nextLog,
+    });
+
+    // If Hider answered within deadline and did NOT veto, trigger card draw!
+    if (
+        playerRole.get() === "hider" &&
+        !params.vetoed &&
+        !wasOverdue &&
+        cardMode.get() === "digital"
+    ) {
+        enqueueQuestionDraw(params.category, params.askCount);
+    }
+
+    return { wasOverdue };
+}
+
+class LiveRoomManager {
+    private mqttClient: MqttClient | null = null;
+    private bc: BroadcastChannel | null = null;
+    private seenMsgIds = new Set<string>();
+    private topic = "";
+    private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    private connectionNonce = 0;
+
+    async join(
+        rawCode: string,
+        role?: "seeker" | "hider" | "solo",
+        nickname?: string,
+    ) {
+        const code = normalizeRoomCode(rawCode);
+        if (!code) return;
+
+        this.leave(false);
+        const nonce = ++this.connectionNonce;
+
+        if (role) playerRole.set(role);
+        if (nickname !== undefined) playerNickname.set(nickname);
+
+        const topicHash = await deriveTopicHash(code);
+        if (nonce !== this.connectionNonce) return;
+
+        this.topic = `jetlag-at/v1/${topicHash}`;
+
+        roomState.set({
+            connected: true,
+            status: "connecting",
+            roomCode: code,
+            topicHash,
+            brokerUrl: null,
+            peers: {
+                [mySenderId]: {
+                    id: mySenderId,
+                    name: this.getDisplayName(),
+                    role: playerRole.get(),
+                    lastSeen: Date.now(),
+                },
+            },
+            pendingRequestIds: [],
+        });
+
+        if (typeof BroadcastChannel !== "undefined") {
+            this.bc = new BroadcastChannel(`jetlag-at-room-${topicHash}`);
+            this.bc.onmessage = (ev) => {
+                void this.handleRawPayload(ev.data, code);
+            };
+            roomState.set({
+                ...roomState.get(),
+                status: "local",
+            });
+        }
+
+        this.connectMqtt(code, 0, nonce);
+
+        setTimeout(() => {
+            if (nonce !== this.connectionNonce) return;
+            void this.publish({
+                type: "HELLO",
+                name: this.getDisplayName(),
+                role: playerRole.get(),
+            });
+            void this.publish({ type: "SYNC_REQUEST" });
+        }, 300);
+    }
+
+    private connectMqtt(code: string, brokerIdx: number, nonce: number) {
+        if (
+            typeof window === "undefined" ||
+            brokerIdx >= MQTT_BROKERS.length ||
+            nonce !== this.connectionNonce
+        ) {
+            return;
+        }
+
+        const brokerUrl = MQTT_BROKERS[brokerIdx];
+        try {
+            const client = mqtt.connect(brokerUrl, {
+                clientId: `jlat_${mySenderId.slice(0, 12)}_${Math.random().toString(16).slice(2, 6)}`,
+                clean: true,
+                connectTimeout: 5000,
+                reconnectPeriod: 4000,
+            });
+            this.mqttClient = client;
+
+            this.fallbackTimer = setTimeout(() => {
+                if (
+                    nonce === this.connectionNonce &&
+                    !client.connected &&
+                    brokerIdx + 1 < MQTT_BROKERS.length
+                ) {
+                    client.end(true);
+                    this.connectMqtt(code, brokerIdx + 1, nonce);
+                }
+            }, 5500);
+
+            client.on("connect", () => {
+                if (nonce !== this.connectionNonce) {
+                    client.end(true);
+                    return;
+                }
+                if (this.fallbackTimer) {
+                    clearTimeout(this.fallbackTimer);
+                    this.fallbackTimer = null;
+                }
+                client.subscribe(this.topic, { qos: 0 }, () => {
+                    void this.publish({
+                        type: "HELLO",
+                        name: this.getDisplayName(),
+                        role: playerRole.get(),
+                    });
+                });
+                roomState.set({
+                    ...roomState.get(),
+                    connected: true,
+                    status: "mqtt",
+                    brokerUrl,
+                });
+            });
+
+            client.on("message", (_topic, payload) => {
+                try {
+                    const parsed = JSON.parse(
+                        payload.toString(),
+                    ) as EncryptedEnvelope;
+                    void this.handleRawPayload(parsed, code);
+                } catch {
+                    // Ignore malformed MQTT messages
+                }
+            });
+
+            client.on("error", () => {
+                if (
+                    nonce === this.connectionNonce &&
+                    !client.connected &&
+                    brokerIdx + 1 < MQTT_BROKERS.length
+                ) {
+                    if (this.fallbackTimer) {
+                        clearTimeout(this.fallbackTimer);
+                        this.fallbackTimer = null;
+                    }
+                    client.end(true);
+                    this.connectMqtt(code, brokerIdx + 1, nonce);
+                }
+            });
+        } catch {
+            // Local BroadcastChannel continues working
+        }
+    }
+
+    leave(resetToast = false) {
+        this.connectionNonce++;
+        if (this.fallbackTimer) {
+            clearTimeout(this.fallbackTimer);
+            this.fallbackTimer = null;
+        }
+        if (this.mqttClient) {
+            this.mqttClient.end(true);
+            this.mqttClient = null;
+        }
+        if (this.bc) {
+            this.bc.close();
+            this.bc = null;
+        }
+        this.topic = "";
+        this.seenMsgIds.clear();
+        peerSeekerLocations.set({});
+        pendingIncomingQuestions.set([]);
+        roomState.set({
+            connected: false,
+            status: "disconnected",
+            roomCode: "",
+            topicHash: "",
+            brokerUrl: null,
+            peers: {},
+            pendingRequestIds: [],
+        });
+        if (resetToast) {
+            toast.info(getTranslations().statusDisconnected, {
+                autoClose: 1500,
+            });
+        }
+    }
+
+    getDisplayName(): string {
+        const nick = playerNickname.get().trim();
+        if (nick) return nick;
+        const role = playerRole.get();
+        const t = getTranslations();
+        if (role === "hider") return t.roleHider;
+        if (role === "seeker")
+            return `${t.roleSeeker} (${mySenderId.slice(0, 4)})`;
+        return `Player ${mySenderId.slice(0, 4)}`;
+    }
+
+    async publish(body: RoomMessageBody) {
+        const state = roomState.get();
+        if (!state.connected || !state.roomCode) return;
+
+        const envelope: RoomEnvelope = {
+            msgId:
+                typeof globalThis.crypto?.randomUUID === "function"
+                    ? globalThis.crypto.randomUUID()
+                    : `${Date.now()}-${Math.random()}`,
+            senderId: mySenderId,
+            ts: Date.now(),
+            body: sanitizeStateForBroadcast(body),
+        };
+        this.seenMsgIds.add(envelope.msgId);
+
+        const encrypted = await encryptPayload(envelope, state.roomCode);
+
+        if (this.bc) {
+            try {
+                this.bc.postMessage(encrypted);
+            } catch {
+                // Ignore closed BroadcastChannel
+            }
+        }
+        if (this.mqttClient && this.mqttClient.connected && this.topic) {
+            this.mqttClient.publish(this.topic, JSON.stringify(encrypted), {
+                qos: 0,
+            });
+        }
+    }
+
+    private async handleRawPayload(
+        encrypted: EncryptedEnvelope,
+        roomCode: string,
+    ) {
+        let envelope: RoomEnvelope;
+        try {
+            envelope = await decryptPayload<RoomEnvelope>(encrypted, roomCode);
+        } catch {
+            return;
+        }
+
+        if (
+            !envelope ||
+            envelope.senderId === mySenderId ||
+            this.seenMsgIds.has(envelope.msgId)
+        ) {
+            return;
+        }
+        this.seenMsgIds.add(envelope.msgId);
+        if (this.seenMsgIds.size > 500) {
+            const first = this.seenMsgIds.values().next().value;
+            if (first) this.seenMsgIds.delete(first);
+        }
+
+        const { body, senderId } = envelope;
+
+        switch (body.type) {
+            case "HELLO": {
+                const cur = roomState.get();
+                roomState.set({
+                    ...cur,
+                    peers: {
+                        ...cur.peers,
+                        [senderId]: {
+                            id: senderId,
+                            name: body.name,
+                            role: body.role,
+                            lastSeen: Date.now(),
+                        },
+                    },
+                });
+                break;
+            }
+            case "SYNC_REQUEST": {
+                const currentQuestions = questions.get();
+                if (
+                    currentQuestions.length > 0 ||
+                    playerRole.get() === "hider" ||
+                    gameSession.get().phase !== "setup"
+                ) {
+                    await this.publish({
+                        type: "SYNC_STATE",
+                        preset: gamePreset.get(),
+                        questions: sanitizeStateForBroadcast(currentQuestions),
+                        session: sanitizeStateForBroadcast(gameSession.get()),
+                        cardMode: cardMode.get(),
+                    });
+                }
+                break;
+            }
+            case "SYNC_STATE": {
+                if (
+                    (body.preset === "vienna" || body.preset === "austria") &&
+                    gamePreset.get() !== body.preset &&
+                    questions.get().length === 0
+                ) {
+                    applyRegionPreset(body.preset);
+                }
+                if (
+                    Array.isArray(body.questions) &&
+                    body.questions.length > 0 &&
+                    questions.get().length === 0
+                ) {
+                    try {
+                        const parsed = questionsSchema.parse(body.questions);
+                        questions.set(parsed);
+                    } catch {
+                        // Ignore invalid remote state
+                    }
+                }
+                if (body.session && gameSession.get().phase === "setup") {
+                    gameSession.set(body.session);
+                }
+                if (body.cardMode) {
+                    cardMode.set(body.cardMode);
+                }
+                break;
+            }
+            case "GAME_SESSION_SYNC": {
+                gameSession.set(body.session);
+                if (body.cardMode) cardMode.set(body.cardMode);
+                break;
+            }
+            case "SEEKER_LOCATION": {
+                peerSeekerLocations.set({
+                    ...peerSeekerLocations.get(),
+                    [senderId]: {
+                        name: body.name,
+                        latitude: body.latitude,
+                        longitude: body.longitude,
+                        accuracy: body.accuracy,
+                        updatedAt: body.updatedAt,
+                    },
+                });
+                break;
+            }
+            case "QUESTION_ASK": {
+                const validQuestion = questionSchema.parse(body.question);
+                const category =
+                    body.category ?? inferCategoryFromQuestion(validQuestion);
+                const catalogId = body.catalogId ?? `custom-${validQuestion.id}`;
+                const askCount = body.askCount ?? 1;
+                const deadlineAt =
+                    body.deadlineAt ??
+                    getResponseDeadlineMs(category, gameSession.get().gameSize);
+
+                gameSession.set({
+                    ...gameSession.get(),
+                    activeQuestion: {
+                        requestId: body.requestId,
+                        catalogId,
+                        category,
+                        titleDe: body.titleDe || validQuestion.id,
+                        titleEn: body.titleEn || validQuestion.id,
+                        askedBy: body.askedBy,
+                        askedAt: Date.now(),
+                        deadlineAt,
+                        askCount,
+                        isPhoto: false,
+                        overdueForfeited: false,
+                        questionPayload: validQuestion,
+                    },
+                });
+
+                if (playerRole.get() !== "hider") return;
+                const hiderCoords = hiderMode.get();
+                if (hiderCoords === false) {
+                    toast.warn(getTranslations().hiderUnlocked, {
+                        toastId: "hider-not-locked",
+                    });
+                    return;
+                }
+                try {
+                    const evaluated = await evaluateQuestionAgainstHider(
+                        validQuestion,
+                        hiderCoords,
+                    );
+
+                    if (autoReplyInRoom.get()) {
+                        await this.publish({
+                            type: "QUESTION_ANSWER",
+                            requestId: body.requestId,
+                            catalogId,
+                            category,
+                            titleDe: body.titleDe,
+                            titleEn: body.titleEn,
+                            askedBy: body.askedBy,
+                            askCount,
+                            answeredQuestion: sanitizeStateForBroadcast(
+                                evaluated.answeredQuestion,
+                            ),
+                            summaryDe: evaluated.verdictDe,
+                            summaryEn: evaluated.verdictEn,
+                        });
+                        upsertQuestionLocally(evaluated.answeredQuestion);
+                        finalizeAnsweredQuestionInSession({
+                            requestId: body.requestId,
+                            catalogId,
+                            category,
+                            titleDe: body.titleDe || validQuestion.id,
+                            titleEn: body.titleEn || validQuestion.id,
+                            askedBy: body.askedBy,
+                            askCount,
+                            summaryDe: evaluated.verdictDe,
+                            summaryEn: evaluated.verdictEn,
+                        });
+                        toast.info(`${body.askedBy}: ${evaluated.verdictDe}`, {
+                            autoClose: 3500,
+                        });
+                    } else {
+                        const existing = pendingIncomingQuestions.get();
+                        if (
+                            !existing.some(
+                                (item) => item.requestId === body.requestId,
+                            )
+                        ) {
+                            pendingIncomingQuestions.set([
+                                ...existing,
+                                {
+                                    requestId: body.requestId,
+                                    askedBy: body.askedBy,
+                                    receivedAt: Date.now(),
+                                    catalogId,
+                                    category,
+                                    titleDe: body.titleDe,
+                                    titleEn: body.titleEn,
+                                    askCount,
+                                    isPhoto: false,
+                                    deadlineAt,
+                                    question: validQuestion,
+                                    answeredQuestion:
+                                        evaluated.answeredQuestion,
+                                    verdictDe: evaluated.verdictDe,
+                                    verdictEn: evaluated.verdictEn,
+                                    booleanResult: evaluated.booleanResult,
+                                    privateDetailsDe:
+                                        evaluated.privateDetailsDe,
+                                    privateDetailsEn:
+                                        evaluated.privateDetailsEn,
+                                },
+                            ]);
+                        }
+                    }
+                } catch (err) {
+                    console.error("Failed to evaluate incoming question:", err);
+                }
+                break;
+            }
+            case "PHOTO_QUESTION_ASK": {
+                gameSession.set({
+                    ...gameSession.get(),
+                    activeQuestion: {
+                        requestId: body.requestId,
+                        catalogId: body.catalogId,
+                        category: "photo",
+                        titleDe: body.titleDe,
+                        titleEn: body.titleEn,
+                        askedBy: body.askedBy,
+                        askedAt: Date.now(),
+                        deadlineAt: body.deadlineAt,
+                        askCount: body.askCount,
+                        isPhoto: true,
+                        overdueForfeited: false,
+                    },
+                });
+                if (playerRole.get() === "hider") {
+                    const existing = pendingIncomingQuestions.get();
+                    if (
+                        !existing.some(
+                            (item) => item.requestId === body.requestId,
+                        )
+                    ) {
+                        pendingIncomingQuestions.set([
+                            ...existing,
+                            {
+                                requestId: body.requestId,
+                                askedBy: body.askedBy,
+                                receivedAt: Date.now(),
+                                catalogId: body.catalogId,
+                                category: "photo",
+                                titleDe: body.titleDe,
+                                titleEn: body.titleEn,
+                                askCount: body.askCount,
+                                isPhoto: true,
+                                deadlineAt: body.deadlineAt,
+                                verdictDe: `Foto-Frage: ${body.titleDe}`,
+                                verdictEn: `Photo Question: ${body.titleEn}`,
+                            },
+                        ]);
+                    }
+                    toast.info(`📷 ${body.askedBy}: ${body.titleDe}`, {
+                        autoClose: 4000,
+                    });
+                }
+                break;
+            }
+            case "PHOTO_QUESTION_ANSWER": {
+                finalizeAnsweredQuestionInSession({
+                    requestId: body.requestId,
+                    catalogId: body.catalogId,
+                    category: "photo",
+                    titleDe: body.titleDe,
+                    titleEn: body.titleEn,
+                    askedBy: body.askedBy,
+                    askCount: body.askCount,
+                    summaryDe: body.summaryDe,
+                    summaryEn: body.summaryEn,
+                    photoDataUrl: body.photoDataUrl,
+                });
+                const cur = roomState.get();
+                roomState.set({
+                    ...cur,
+                    pendingRequestIds: cur.pendingRequestIds.filter(
+                        (id) => id !== body.requestId,
+                    ),
+                });
+                toast.success(
+                    getTranslations().same === "Gleich"
+                        ? body.summaryDe
+                        : body.summaryEn,
+                    { autoClose: 4000 },
+                );
+                break;
+            }
+            case "QUESTION_ANSWER": {
+                try {
+                    const parsed = questionSchema.parse(body.answeredQuestion);
+                    parsed.data.drag = false;
+                    upsertQuestionLocally(parsed);
+
+                    const category =
+                        body.category ?? inferCategoryFromQuestion(parsed);
+                    finalizeAnsweredQuestionInSession({
+                        requestId: body.requestId,
+                        catalogId: body.catalogId ?? `custom-${parsed.id}`,
+                        category,
+                        titleDe: body.titleDe || parsed.id,
+                        titleEn: body.titleEn || parsed.id,
+                        askedBy: body.askedBy || "Seeker",
+                        askCount: body.askCount ?? 1,
+                        summaryDe: body.summaryDe,
+                        summaryEn: body.summaryEn,
+                    });
+
+                    const cur = roomState.get();
+                    roomState.set({
+                        ...cur,
+                        pendingRequestIds: cur.pendingRequestIds.filter(
+                            (id) => id !== body.requestId,
+                        ),
+                    });
+                    const t = getTranslations();
+                    const isDe = t.same === "Gleich";
+                    const summary = isDe ? body.summaryDe : body.summaryEn;
+                    toast.success(formatMsg(t.answerReceivedToast, { summary }), {
+                        autoClose: 4000,
+                    });
+                } catch (err) {
+                    console.error("Invalid answered question:", err);
+                }
+                break;
+            }
+            case "QUESTION_VETO": {
+                finalizeAnsweredQuestionInSession({
+                    requestId: body.requestId,
+                    catalogId: body.catalogId,
+                    category: body.category,
+                    titleDe: body.titleDe,
+                    titleEn: body.titleEn,
+                    askedBy: body.askedBy,
+                    askCount: 1,
+                    summaryDe: "VETO — Keine Antwort",
+                    summaryEn: "VETO — No answer",
+                    vetoed: true,
+                });
+                toast.warn(
+                    getTranslations().same === "Gleich"
+                        ? "Der Verstecker hat VETO gespielt!"
+                        : "Hider played VETO!",
+                    { autoClose: 4000 },
+                );
+                break;
+            }
+            case "QUESTION_RANDOMIZE": {
+                const cur = gameSession.get();
+                const deadlineAt = getResponseDeadlineMs(
+                    body.newSpec.category,
+                    cur.gameSize,
+                );
+                gameSession.set({
+                    ...cur,
+                    activeQuestion: {
+                        requestId: body.requestId,
+                        catalogId: body.newSpec.catalogId,
+                        category: body.newSpec.category,
+                        titleDe: body.newSpec.titleDe,
+                        titleEn: body.newSpec.titleEn,
+                        askedBy: cur.activeQuestion?.askedBy || "Seeker",
+                        askedAt: Date.now(),
+                        deadlineAt,
+                        askCount: 1,
+                        isPhoto: body.newSpec.category === "photo",
+                        overdueForfeited: false,
+                    },
+                });
+                toast.info(
+                    getTranslations().same === "Gleich"
+                        ? `RANDOMIZE! Neue Frage: ${body.newSpec.titleDe}`
+                        : `RANDOMIZE! New question: ${body.newSpec.titleEn}`,
+                    { autoClose: 4500 },
+                );
+                break;
+            }
+            case "CURSE_CAST": {
+                const cur = gameSession.get();
+                gameSession.set({
+                    ...cur,
+                    activeCurses: [body.curse, ...cur.activeCurses],
+                    bannedCatalogIds:
+                        body.bannedCatalogIds ?? cur.bannedCatalogIds,
+                    spottyMemoryDisabledCategory:
+                        body.spottyMemoryDisabledCategory !== undefined
+                            ? body.spottyMemoryDisabledCategory
+                            : cur.spottyMemoryDisabledCategory,
+                });
+                const isDe = getTranslations().same === "Gleich";
+                toast.error(
+                    isDe
+                        ? `Fluch aktiv: ${body.curse.titleDe}`
+                        : `Curse active: ${body.curse.titleEn}`,
+                    { autoClose: 5000 },
+                );
+                break;
+            }
+            case "CURSE_CLEARED": {
+                const cur = gameSession.get();
+                gameSession.set({
+                    ...cur,
+                    activeCurses: cur.activeCurses.map((c) =>
+                        c.id === body.curseEntryId
+                            ? { ...c, cleared: true }
+                            : c,
+                    ),
+                });
+                break;
+            }
+            case "MOVE_PLAYED": {
+                const paused = pauseClockState(gameSession.get());
+                gameSession.set({
+                    ...paused,
+                    phase: "moving",
+                    moveEndsAt: body.moveEndsAt,
+                    lastMoveStationName: body.originalStationName,
+                });
+                const isDe = getTranslations().same === "Gleich";
+                toast.warn(
+                    isDe
+                        ? `MOVE! Verstecker wechselt Station (war bei: ${body.originalStationName}). Sucher müssen warten!`
+                        : `MOVE! Hider relocating (was at: ${body.originalStationName}). Seekers must pause!`,
+                    { autoClose: 6000 },
+                );
+                break;
+            }
+        }
+    }
+}
+
+export const liveRoom = new LiveRoomManager();
+
+export function upsertQuestionLocally(question: Question) {
+    const list = questions.get();
+    const idx = list.findIndex((q) => q.key === question.key);
+    if (idx >= 0) {
+        const next = [...list];
+        next[idx] = question;
+        questions.set(next);
+    } else {
+        questions.set([...list, question]);
+    }
+}
+
+export async function broadcastGameSessionSync() {
+    if (!roomState.get().connected) return;
+    await liveRoom.publish({
+        type: "GAME_SESSION_SYNC",
+        session: sanitizeStateForBroadcast(gameSession.get()),
+        cardMode: cardMode.get(),
+    });
+}
+
+export async function askQuestionInRoom(
+    partialQuestion: unknown,
+    meta?: {
+        catalogId?: string;
+        category?: QuestionCategory;
+        titleDe?: string;
+        titleEn?: string;
+    },
+) {
+    const curSession = gameSession.get();
+    if (curSession.activeQuestion) {
+        toast.warn(
+            getTranslations().same === "Gleich"
+                ? "Warte erst auf die Antwort zur aktuellen Frage!"
+                : "Wait for the current question to be answered first!",
+        );
+        return;
+    }
+
+    const parsed = questionSchema.parse(partialQuestion);
+    const category = meta?.category ?? inferCategoryFromQuestion(parsed);
+    const catalogId = meta?.catalogId ?? `custom-${parsed.id}`;
+    const askCount = (curSession.askedCounts[catalogId] ?? 0) + 1;
+    const deadlineAt = getResponseDeadlineMs(category, curSession.gameSize);
+    const requestId =
+        typeof globalThis.crypto?.randomUUID === "function"
+            ? globalThis.crypto.randomUUID()
+            : `req-${Date.now()}-${Math.random()}`;
+
+    gameSession.set({
+        ...curSession,
+        activeQuestion: {
+            requestId,
+            catalogId,
+            category,
+            titleDe: meta?.titleDe || parsed.id,
+            titleEn: meta?.titleEn || parsed.id,
+            askedBy: liveRoom.getDisplayName(),
+            askedAt: Date.now(),
+            deadlineAt,
+            askCount,
+            isPhoto: false,
+            overdueForfeited: false,
+            questionPayload: parsed,
+        },
+    });
+
+    const cur = roomState.get();
+    roomState.set({
+        ...cur,
+        pendingRequestIds: [...cur.pendingRequestIds, requestId],
+    });
+    await liveRoom.publish({
+        type: "QUESTION_ASK",
+        requestId,
+        askedBy: liveRoom.getDisplayName(),
+        catalogId,
+        category,
+        titleDe: meta?.titleDe,
+        titleEn: meta?.titleEn,
+        askCount,
+        deadlineAt,
+        question: sanitizeStateForBroadcast(parsed),
+    });
+    toast.info(getTranslations().questionSentToRoom, { autoClose: 2000 });
+}
+
+export async function askPhotoQuestionInRoom(spec: OfficialQuestionSpec) {
+    const curSession = gameSession.get();
+    if (curSession.activeQuestion) {
+        toast.warn(
+            getTranslations().same === "Gleich"
+                ? "Warte erst auf die Antwort zur aktuellen Frage!"
+                : "Wait for the current question to be answered first!",
+        );
+        return;
+    }
+    const askCount = (curSession.askedCounts[spec.catalogId] ?? 0) + 1;
+    const deadlineAt = getResponseDeadlineMs("photo", curSession.gameSize);
+    const requestId =
+        typeof globalThis.crypto?.randomUUID === "function"
+            ? globalThis.crypto.randomUUID()
+            : `photo-${Date.now()}-${Math.random()}`;
+    const askedBy = liveRoom.getDisplayName();
+
+    gameSession.set({
+        ...curSession,
+        activeQuestion: {
+            requestId,
+            catalogId: spec.catalogId,
+            category: "photo",
+            titleDe: spec.titleDe,
+            titleEn: spec.titleEn,
+            askedBy,
+            askedAt: Date.now(),
+            deadlineAt,
+            askCount,
+            isPhoto: true,
+            overdueForfeited: false,
+        },
+    });
+
+    if (roomState.get().connected) {
+        await liveRoom.publish({
+            type: "PHOTO_QUESTION_ASK",
+            requestId,
+            askedBy,
+            catalogId: spec.catalogId,
+            titleDe: spec.titleDe,
+            titleEn: spec.titleEn,
+            askCount,
+            deadlineAt,
+        });
+        toast.info(getTranslations().questionSentToRoom, { autoClose: 2000 });
+    } else {
+        // Solo / physical tracking mode: record photo prompt cleanly in log
+        finalizeAnsweredQuestionInSession({
+            requestId,
+            catalogId: spec.catalogId,
+            category: "photo",
+            titleDe: spec.titleDe,
+            titleEn: spec.titleEn,
+            askedBy,
+            askCount,
+            summaryDe: "Foto angefragt (Lokal)",
+            summaryEn: "Photo requested (Local)",
+        });
+    }
+}
+
+export async function answerPhotoQuestion(
+    requestId: string,
+    options: {
+        photoDataUrl?: string;
+        cannotAnswer?: boolean;
+        sentViaWhatsApp?: boolean;
+    },
+) {
+    const item = pendingIncomingQuestions
+        .get()
+        .find((q) => q.requestId === requestId);
+    if (!item) return;
+
+    const summaryDe = options.cannotAnswer
+        ? "Ich kann diese Frage nicht beantworten"
+        : options.sentViaWhatsApp
+          ? "Foto per WhatsApp gesendet"
+          : "Foto gesendet";
+    const summaryEn = options.cannotAnswer
+        ? "I cannot answer the question"
+        : options.sentViaWhatsApp
+          ? "Photo sent via WhatsApp"
+          : "Photo sent";
+
+    const catalogId = item.catalogId || "photo-custom";
+    const titleDe = item.titleDe || "Foto";
+    const titleEn = item.titleEn || "Photo";
+    const askCount = item.askCount ?? 1;
+
+    await liveRoom.publish({
+        type: "PHOTO_QUESTION_ANSWER",
+        requestId,
+        catalogId,
+        titleDe,
+        titleEn,
+        askedBy: item.askedBy,
+        askCount,
+        photoDataUrl: options.photoDataUrl,
+        cannotAnswer: options.cannotAnswer,
+        sentViaWhatsApp: options.sentViaWhatsApp,
+        summaryDe,
+        summaryEn,
+    });
+
+    finalizeAnsweredQuestionInSession({
+        requestId,
+        catalogId,
+        category: "photo",
+        titleDe,
+        titleEn,
+        askedBy: item.askedBy,
+        askCount,
+        summaryDe,
+        summaryEn,
+        photoDataUrl: options.photoDataUrl,
+    });
+
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
+    );
+}
+
+export async function sendHiderAnswer(
+    requestId: string,
+    overrideBoolean?: boolean,
+) {
+    const item = pendingIncomingQuestions
+        .get()
+        .find((q) => q.requestId === requestId);
+    if (!item || !item.answeredQuestion) return;
+
+    const answered = structuredClone(item.answeredQuestion);
+    let summaryDe = item.verdictDe;
+    let summaryEn = item.verdictEn;
+
+    if (typeof overrideBoolean === "boolean") {
+        switch (answered.id) {
+            case "radius":
+                answered.data.within = overrideBoolean;
+                break;
+            case "thermometer":
+                answered.data.warmer = overrideBoolean;
+                break;
+            case "matching":
+                answered.data.same = overrideBoolean;
+                break;
+            case "measuring":
+                answered.data.hiderCloser = overrideBoolean;
+                break;
+        }
+        summaryDe = overrideBoolean ? "JA (Manuell)" : "NEIN (Manuell)";
+        summaryEn = overrideBoolean ? "YES (Manual)" : "NO (Manual)";
+    }
+
+    answered.data.drag = false;
+
+    const category = item.category ?? inferCategoryFromQuestion(answered);
+    const catalogId = item.catalogId ?? `custom-${answered.id}`;
+    const askCount = item.askCount ?? 1;
+
+    await liveRoom.publish({
+        type: "QUESTION_ANSWER",
+        requestId,
+        catalogId,
+        category,
+        titleDe: item.titleDe,
+        titleEn: item.titleEn,
+        askedBy: item.askedBy,
+        askCount,
+        answeredQuestion: sanitizeStateForBroadcast(answered),
+        summaryDe,
+        summaryEn,
+    });
+
+    upsertQuestionLocally(answered);
+    finalizeAnsweredQuestionInSession({
+        requestId,
+        catalogId,
+        category,
+        titleDe: item.titleDe || answered.id,
+        titleEn: item.titleEn || answered.id,
+        askedBy: item.askedBy,
+        askCount,
+        summaryDe,
+        summaryEn,
+    });
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
+    );
+}
+
+export async function vetoActiveQuestion(requestId: string) {
+    const item = pendingIncomingQuestions
+        .get()
+        .find((q) => q.requestId === requestId);
+    const active = gameSession.get().activeQuestion;
+    const catalogId = item?.catalogId || active?.catalogId || "custom";
+    const category = item?.category || active?.category || "matching";
+    const titleDe = item?.titleDe || active?.titleDe || "Frage";
+    const titleEn = item?.titleEn || active?.titleEn || "Question";
+    const askedBy = item?.askedBy || active?.askedBy || "Seeker";
+
+    await liveRoom.publish({
+        type: "QUESTION_VETO",
+        requestId,
+        catalogId,
+        category,
+        titleDe,
+        titleEn,
+        askedBy,
+    });
+
+    finalizeAnsweredQuestionInSession({
+        requestId,
+        catalogId,
+        category,
+        titleDe,
+        titleEn,
+        askedBy,
+        askCount: 1,
+        summaryDe: "VETO — Keine Antwort",
+        summaryEn: "VETO — No answer",
+        vetoed: true,
+    });
+
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
+    );
+}
+
+export async function randomizeActiveQuestion(requestId: string) {
+    const cur = gameSession.get();
+    const item = pendingIncomingQuestions
+        .get()
+        .find((q) => q.requestId === requestId);
+    const active = cur.activeQuestion;
+    const category = item?.category || active?.category || "matching";
+    const oldCatalogId = item?.catalogId || active?.catalogId || "";
+
+    const rolled = rollRandomUnaskedQuestion(
+        category,
+        cur.gameSize,
+        cur.askedCounts,
+        cur.bannedCatalogIds,
+        oldCatalogId,
+    );
+    if (!rolled) {
+        toast.warn(
+            getTranslations().same === "Gleich"
+                ? "Keine ungestellte Frage in dieser Kategorie verfügbar."
+                : "No unasked question left in this category.",
+        );
+        return false;
+    }
+
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
+    );
+
+    const deadlineAt = getResponseDeadlineMs(rolled.category, cur.gameSize);
+    gameSession.set({
+        ...cur,
+        activeQuestion: {
+            requestId,
+            catalogId: rolled.catalogId,
+            category: rolled.category,
+            titleDe: rolled.titleDe,
+            titleEn: rolled.titleEn,
+            askedBy: item?.askedBy || active?.askedBy || "Seeker",
+            askedAt: Date.now(),
+            deadlineAt,
+            askCount: 1,
+            isPhoto: rolled.category === "photo",
+            overdueForfeited: false,
+        },
+    });
+
+    await liveRoom.publish({
+        type: "QUESTION_RANDOMIZE",
+        requestId,
+        oldCatalogId,
+        newSpec: rolled,
+    });
+
+    return true;
+}
+
+export async function broadcastCurseCast(
+    curse: ActiveCurseState,
+    extra?: {
+        bannedCatalogIds?: string[];
+        spottyMemoryDisabledCategory?: QuestionCategory | null;
+    },
+) {
+    const cur = gameSession.get();
+    const nextBanned = extra?.bannedCatalogIds ?? cur.bannedCatalogIds;
+    const nextSpotty =
+        extra?.spottyMemoryDisabledCategory !== undefined
+            ? extra.spottyMemoryDisabledCategory
+            : cur.spottyMemoryDisabledCategory;
+
+    gameSession.set({
+        ...cur,
+        activeCurses: [curse, ...cur.activeCurses],
+        bannedCatalogIds: nextBanned,
+        spottyMemoryDisabledCategory: nextSpotty,
+    });
+
+    await liveRoom.publish({
+        type: "CURSE_CAST",
+        curse,
+        bannedCatalogIds: nextBanned,
+        spottyMemoryDisabledCategory: nextSpotty,
+    });
+}
+
+export async function broadcastCurseCleared(curseEntryId: string) {
+    const cur = gameSession.get();
+    gameSession.set({
+        ...cur,
+        activeCurses: cur.activeCurses.map((c) =>
+            c.id === curseEntryId ? { ...c, cleared: true } : c,
+        ),
+    });
+    await liveRoom.publish({
+        type: "CURSE_CLEARED",
+        curseEntryId,
+    });
+}
+
+export async function broadcastMovePlayed(originalStationName: string) {
+    const cur = pauseClockState(gameSession.get());
+    const moveMinutes = GAME_SIZE_CONFIG[cur.gameSize].moveMinutes;
+    const moveEndsAt = Date.now() + moveMinutes * 60_000;
+    gameSession.set({
+        ...cur,
+        phase: "moving",
+        moveEndsAt,
+        lastMoveStationName: originalStationName,
+    });
+    await liveRoom.publish({
+        type: "MOVE_PLAYED",
+        originalStationName,
+        moveEndsAt,
+    });
+}
+
+export function dismissIncomingQuestion(requestId: string) {
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
+    );
+}
+
+export async function broadcastSeekerLocation(gps: GpsPoint) {
+    if (playerRole.get() !== "seeker" || !shareSeekerGps.get()) return;
+    if (!roomState.get().connected) return;
+    await liveRoom.publish({
+        type: "SEEKER_LOCATION",
+        name: liveRoom.getDisplayName(),
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        accuracy: gps.accuracy,
+        updatedAt: gps.updatedAt,
+    });
+}
+
+export function buildInviteUrl(
+    code: string,
+    targetRole: "seeker" | "hider" = "seeker",
+): string {
+    if (typeof window === "undefined") return "";
+    const url = new URL(window.location.href);
+    url.search = "";
+    url.searchParams.set("room", normalizeRoomCode(code));
+    url.searchParams.set("role", targetRole);
+    return url.toString();
+}
+
+export function buildWhatsAppInviteUrl(code: string): string {
+    const link = buildInviteUrl(code, "seeker");
+    const isDe = getTranslations().same === "Gleich";
+    const text = isDe
+        ? `Komm in meinen Jet Lag: Hide & Seek Raum (${normalizeRoomCode(code)}): ${link}`
+        : `Join my Jet Lag: Hide & Seek room (${normalizeRoomCode(code)}): ${link}`;
+    return `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+export async function compressImageToDataUrl(
+    file: File,
+    maxDim = 720,
+    quality = 0.65,
+): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Failed to read file"));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error("Invalid image"));
+            img.onload = () => {
+                const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+                const w = Math.max(1, Math.round(img.width * scale));
+                const h = Math.max(1, Math.round(img.height * scale));
+                const canvas = document.createElement("canvas");
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                    resolve(String(reader.result));
+                    return;
+                }
+                ctx.drawImage(img, 0, 0, w, h);
+                resolve(canvas.toDataURL("image/jpeg", quality));
+            };
+            img.src = String(reader.result);
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+export {
+    hasActiveBlockingCurse,
+    OFFICIAL_QUESTIONS,
+    QUESTION_CATEGORIES,
+};

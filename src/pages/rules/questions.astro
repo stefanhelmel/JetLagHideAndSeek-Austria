@@ -1,0 +1,180 @@
+---
+import DocsLayout from "@/layouts/DocsLayout.astro";
+import {
+    GAME_SIZE_CONFIG,
+    OFFICIAL_QUESTIONS,
+    QUESTION_CATEGORIES,
+    type QuestionCategory,
+} from "@/lib/rules";
+
+const categoryList = Object.values(QUESTION_CATEGORIES);
+const officialOnly = OFFICIAL_QUESTIONS.filter((q) => !q.austriaExtra);
+const austriaExtras = OFFICIAL_QUESTIONS.filter((q) => q.austriaExtra);
+const allDisplayQuestions = [...officialOnly, ...austriaExtras];
+
+const catCounts: Record<QuestionCategory, number> = {
+    matching: officialOnly.filter((q) => q.category === "matching").length,
+    measuring: officialOnly.filter((q) => q.category === "measuring").length,
+    radar: officialOnly.filter((q) => q.category === "radar").length,
+    thermometer: officialOnly.filter((q) => q.category === "thermometer").length,
+    photo: officialOnly.filter((q) => q.category === "photo").length,
+    tentacles: officialOnly.filter((q) => q.category === "tentacles").length,
+};
+
+const sizeRank: Record<string, number> = { small: 0, medium: 1, large: 2 };
+---
+
+<DocsLayout
+    title="Alle 80 Offiziellen Fragen (Metrisch)"
+    description="Complete searchable reference of all 80 Jet Lag Hide & Seek Metric Edition questions, costs, limits, and size locks."
+    activeNav="questions"
+>
+    <section class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h1 class="text-2xl font-bold text-white">
+                Investigation Book: 80 Offizielle Fragen (+ Austria Extras)
+            </h1>
+            <span class="rounded-full bg-blue-600/20 px-3 py-1 text-xs font-semibold text-blue-300">
+                20 Matching · 20 Measuring · 10 Radar · 4 Thermo · 18 Photo · 8 Tentacles
+            </span>
+        </div>
+
+        <div class="flex flex-wrap gap-2 items-center pt-1">
+            <input
+                id="q-search"
+                type="search"
+                placeholder="Frage oder Stichwort suchen (z.B. Bezirk, Airport, U-Bahn, Zoo)..."
+                class="flex-1 min-w-[220px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+            />
+            <div class="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs" id="size-filter">
+                <button type="button" data-size="all" class="size-btn rounded-md bg-blue-600 px-2.5 py-1 font-semibold text-white">Alle</button>
+                <button type="button" data-size="small" class="size-btn rounded-md px-2.5 py-1 font-semibold text-slate-300 hover:text-white">Klein (S)</button>
+                <button type="button" data-size="medium" class="size-btn rounded-md px-2.5 py-1 font-semibold text-slate-300 hover:text-white">Mittel (M)</button>
+                <button type="button" data-size="large" class="size-btn rounded-md px-2.5 py-1 font-semibold text-slate-300 hover:text-white">Groß (L)</button>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 text-xs" id="cat-filter">
+            <button type="button" data-cat="all" class="cat-btn rounded-full bg-emerald-600 px-3 py-1 font-semibold text-white">
+                Alle ({allDisplayQuestions.length})
+            </button>
+            {categoryList.map((c) => (
+                <button
+                    type="button"
+                    data-cat={c.id}
+                    class="cat-btn rounded-full border border-slate-700 bg-slate-950 px-3 py-1 font-medium text-slate-300 hover:text-white"
+                >
+                    {c.labelDe} ({catCounts[c.id]})
+                </button>
+            ))}
+        </div>
+    </section>
+
+    <section class="grid gap-3 sm:grid-cols-2" id="q-grid">
+        {allDisplayQuestions.map((q) => {
+            const cat = QUESTION_CATEGORIES[q.category];
+            return (
+                <div
+                    class="q-card rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2 transition"
+                    data-cat={q.category}
+                    data-minrank={sizeRank[q.minSize]}
+                    data-text={`${q.titleDe} ${q.titleEn} ${q.subGroupDe} ${q.subGroupEn} ${q.ruleNoteDe || ""} ${q.ruleNoteEn || ""}`.toLowerCase()}
+                >
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <div class="text-sm font-bold text-white">
+                                {q.titleDe}
+                            </div>
+                            <div class="text-xs text-slate-400">
+                                {q.titleEn} · {q.subGroupDe}
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            {q.austriaExtra && (
+                                <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                    AT Extra
+                                </span>
+                            )}
+                            <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-200">
+                                ab {GAME_SIZE_CONFIG[q.minSize].shortLabel}
+                            </span>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap gap-1.5 text-[11px]">
+                        <span class={`rounded px-2 py-0.5 font-semibold text-white ${cat.badgeBg}`}>
+                            {cat.labelDe}
+                        </span>
+                        <span class="rounded border border-slate-700 px-2 py-0.5 text-slate-300">
+                            Draw {cat.draw}, Keep {cat.keep}
+                        </span>
+                        <span class="rounded border border-slate-700 px-2 py-0.5 text-slate-300">
+                            Limit: {cat.timeLimitMinSmallMed}m (L: {cat.timeLimitMinLarge}m)
+                        </span>
+                    </div>
+
+                    {(q.ruleNoteDe || q.ruleNoteEn) && (
+                        <div class="text-xs text-slate-300 space-y-1 pt-1 border-t border-slate-800/70">
+                            {q.ruleNoteDe && <p>{q.ruleNoteDe}</p>}
+                            {q.ruleNoteEn && <p class="text-slate-400 italic">{q.ruleNoteEn}</p>}
+                        </div>
+                    )}
+                </div>
+            );
+        })}
+    </section>
+
+    <script is:inline>
+        (function () {
+            const searchEl = document.getElementById("q-search");
+            const cards = Array.from(document.querySelectorAll(".q-card"));
+            const catBtns = Array.from(document.querySelectorAll(".cat-btn"));
+            const sizeBtns = Array.from(document.querySelectorAll(".size-btn"));
+            const sizeRank = { small: 0, medium: 1, large: 2 };
+
+            let activeCat = "all";
+            let activeSize = "all";
+
+            function applyFilter() {
+                const q = (searchEl?.value || "").trim().toLowerCase();
+                for (const card of cards) {
+                    const c = card.getAttribute("data-cat");
+                    const minRank = Number(card.getAttribute("data-minrank") || "0");
+                    const text = card.getAttribute("data-text") || "";
+                    const catOk = activeCat === "all" || c === activeCat;
+                    const sizeOk = activeSize === "all" || sizeRank[activeSize] >= minRank;
+                    const textOk = !q || text.includes(q);
+                    card.style.display = catOk && sizeOk && textOk ? "" : "none";
+                }
+            }
+
+            searchEl?.addEventListener("input", applyFilter);
+
+            catBtns.forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    activeCat = btn.getAttribute("data-cat") || "all";
+                    catBtns.forEach((b) => {
+                        const on = b === btn;
+                        b.className = on
+                            ? "cat-btn rounded-full bg-emerald-600 px-3 py-1 font-semibold text-white"
+                            : "cat-btn rounded-full border border-slate-700 bg-slate-950 px-3 py-1 font-medium text-slate-300 hover:text-white";
+                    });
+                    applyFilter();
+                });
+            });
+
+            sizeBtns.forEach((btn) => {
+                btn.addEventListener("click", () => {
+                    activeSize = btn.getAttribute("data-size") || "all";
+                    sizeBtns.forEach((b) => {
+                        const on = b === btn;
+                        b.className = on
+                            ? "size-btn rounded-md bg-blue-600 px-2.5 py-1 font-semibold text-white"
+                            : "size-btn rounded-md px-2.5 py-1 font-semibold text-slate-300 hover:text-white";
+                    });
+                    applyFilter();
+                });
+            });
+        })();
+    </script>
+</DocsLayout>

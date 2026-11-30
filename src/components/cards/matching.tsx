@@ -13,6 +13,7 @@ import {
     SidebarMenuItem,
 } from "@/components/ui/sidebar-l";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { getLocationBadgeAt } from "@/lib/austria-data";
 import {
     customInitPreference,
     displayHidingZones,
@@ -23,6 +24,7 @@ import {
     questions,
     triggerLocalRefresh,
 } from "@/lib/context";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
     determineMatchingBoundary,
@@ -55,10 +57,31 @@ export const MatchingQuestionComponent = ({
     const $drawingQuestionKey = useStore(drawingQuestionKey);
     const $isLoading = useStore(isLoading);
     const $customInitPref = useStore(customInitPreference);
+    const { t } = useI18n();
+    const [resolvedDistrict, setResolvedDistrict] = React.useState<
+        string | null
+    >(null);
     const [customDialogOpen, setCustomDialogOpen] = React.useState(false);
     const [pendingCustomType, setPendingCustomType] = React.useState<
         "custom-zone" | "custom-points" | null
     >(null);
+
+    React.useEffect(() => {
+        if (data.type !== "vienna-district" && data.type !== "zone") {
+            setResolvedDistrict(null);
+            return;
+        }
+        let cancelled = false;
+        getLocationBadgeAt(data.lat, data.lng)
+            .then((badge) => {
+                if (!cancelled) setResolvedDistrict(badge);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [data.type, data.lat, data.lng]);
+
     const label = `Matching
     ${
         $questions
@@ -70,6 +93,15 @@ export const MatchingQuestionComponent = ({
     let questionSpecific = <></>;
 
     switch (data.type) {
+        case "vienna-district":
+            questionSpecific = resolvedDistrict ? (
+                <div className="px-3 py-1 text-center text-xs font-medium text-sky-300">
+                    {resolvedDistrict}
+                </div>
+            ) : (
+                <></>
+            );
+            break;
         case "zone":
         case "letter-zone":
             questionSpecific = (
@@ -77,17 +109,7 @@ export const MatchingQuestionComponent = ({
                     <SidebarMenuItem className={MENU_ITEM_CLASSNAME}>
                         <Select
                             trigger="OSM Zone"
-                            options={{
-                                2: "OSM Zone 2 (Country)",
-                                3: "OSM Zone 3 (region in Japan)",
-                                4: "OSM Zone 4 (prefecture in Japan)",
-                                5: "OSM Zone 5",
-                                6: "OSM Zone 6",
-                                7: "OSM Zone 7",
-                                8: "OSM Zone 8",
-                                9: "OSM Zone 9",
-                                10: "OSM Zone 10",
-                            }}
+                            options={t.zoneLabels}
                             value={data.cat.adminLevel.toString()}
                             onValueChange={(value) =>
                                 questionModified(
@@ -106,6 +128,11 @@ export const MatchingQuestionComponent = ({
                             disabled={!data.drag || $isLoading}
                         />
                     </SidebarMenuItem>
+                    {resolvedDistrict && (
+                        <div className="px-3 py-1 text-center text-xs font-medium text-sky-300">
+                            {resolvedDistrict}
+                        </div>
+                    )}
                     {data.type === "letter-zone" && (
                         <span className="px-2 text-center text-orange-500">
                             Warning: The zone data has been simplified by

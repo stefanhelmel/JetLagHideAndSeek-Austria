@@ -11,11 +11,21 @@ import osmtogeojson from "osmtogeojson";
 import { toast } from "react-toastify";
 
 import {
+    findLocalAdminBoundariesByLetter,
+    findLocalAdminBoundary,
+    findNearestBundledStation,
+    findViennaDistrictAt,
+    isPointInAustriaBbox,
+    stationsShareTransitLine,
+} from "@/lib/austria-data";
+import {
+    hiderAnchorStation,
     hiderMode,
     mapGeoJSON,
     mapGeoLocation,
     polyGeoJSON,
 } from "@/lib/context";
+import { getTranslations } from "@/lib/i18n";
 import {
     findAdminBoundary,
     findPlacesInZone,
@@ -143,6 +153,20 @@ export const determineMatchingBoundary = _.memoize(
                 boundary = question.geo;
                 break;
             }
+            case "vienna-district": {
+                const match = await findViennaDistrictAt(
+                    question.lat,
+                    question.lng,
+                );
+                if (!match) {
+                    toast.error(getTranslations().outsideViennaError, {
+                        toastId: "outside-vienna",
+                    });
+                    throw new Error("Point outside Vienna");
+                }
+                boundary = match.feature;
+                break;
+            }
             case "zone": {
                 boundary = await findAdminBoundary(
                     question.lat,
@@ -151,12 +175,25 @@ export const determineMatchingBoundary = _.memoize(
                 );
 
                 if (!boundary) {
-                    toast.error("No boundary found for this zone");
+                    toast.error(getTranslations().outsideAustriaError, {
+                        toastId: "no-zone-boundary",
+                    });
                     throw new Error("No boundary found");
                 }
                 break;
             }
             case "letter-zone": {
+                const localLetterBoundary =
+                    await findLocalAdminBoundariesByLetter(
+                        question.lat,
+                        question.lng,
+                        question.cat.adminLevel,
+                    );
+                if (localLetterBoundary) {
+                    boundary = localLetterBoundary;
+                    break;
+                }
+
                 const zone = await findAdminBoundary(
                     question.lat,
                     question.lng,
@@ -173,7 +210,7 @@ export const determineMatchingBoundary = _.memoize(
                 if (!englishName) {
                     const name = zone.properties?.name;
 
-                    if (/^[a-zA-Z]$/.test(name[0])) {
+                    if (name && /^\p{L}/u.test(name[0])) {
                         englishName = name;
                     } else {
                         toast.error("No English name found for this zone");
@@ -278,6 +315,60 @@ export const hiderifyMatching = async (question: MatchingQuestion) => {
         return question;
     }
 
+    if (question.type === "vienna-district") {
+        const seekerDistrict = await findViennaDistrictAt(
+            question.lat,
+            question.lng,
+        );
+        const hiderDistrict = await findViennaDistrictAt(
+            $hiderMode.latitude,
+            $hiderMode.longitude,
+        );
+        question.same =
+            seekerDistrict !== null &&
+            hiderDistrict !== null &&
+            seekerDistrict.number === hiderDistrict.number;
+        return question;
+    }
+
+    if (question.type === "zone") {
+        const localBoundary = await findLocalAdminBoundary(
+            question.lat,
+            question.lng,
+            question.cat.adminLevel,
+        );
+        if (localBoundary) {
+            const hiderPoint = turf.point([
+                $hiderMode.longitude,
+                $hiderMode.latitude,
+            ]);
+            question.same = turf.booleanPointInPolygon(
+                hiderPoint,
+                localBoundary,
+            );
+            return question;
+        }
+    }
+
+    if (question.type === "letter-zone") {
+        const localLetterBoundary = await findLocalAdminBoundariesByLetter(
+            question.lat,
+            question.lng,
+            question.cat.adminLevel,
+        );
+        if (localLetterBoundary) {
+            const hiderPoint = turf.point([
+                $hiderMode.longitude,
+                $hiderMode.latitude,
+            ]);
+            question.same = turf.booleanPointInPolygon(
+                hiderPoint,
+                localLetterBoundary,
+            );
+            return question;
+        }
+    }
+
     if (
         [
             "aquarium",
@@ -317,6 +408,61 @@ export const hiderifyMatching = async (question: MatchingQuestion) => {
         question.type === "same-length-station" ||
         question.type === "same-train-line"
     ) {
+        if (
+            isPointInAustriaBbox(question.lat, question.lng) &&
+            isPointInAustriaBbox($hiderMode.latitude, $hiderMode.longitude)
+        ) {
+            const anchor = hiderAnchorStation.get();
+            const hiderStation =
+                anchor ??
+                (
+                    await findNearestBundledStation(
+                        $hiderMode.latitude,
+                        $hiderMode.longitude,
+                        "all",
+                    )
+                )?.station;
+            const seekerStation = (
+                await findNearestBundledStation(
+                    question.lat,
+                    question.lng,
+                    "all",
+                )
+            )?.station;
+
+            if (hiderStation && seekerStation) {
+                const hName = hiderStation.name.trim();
+                const sName = seekerStation.name.trim();
+                if (question.type === "same-first-letter-station") {
+                    question.same =
+                        Boolean(hName && sName) &&
+                        hName[0].toLocaleUpperCase("de-AT") ===
+                            sName[0].toLocaleUpperCase("de-AT");
+                    return question;
+                }
+                if (question.type === "same-length-station") {
+                    if (hName.length === sName.length) {
+                        question.lengthComparison = "same";
+                    } else if (hName.length < sName.length) {
+                        question.lengthComparison = "shorter";
+                    } else {
+                        question.lengthComparison = "longer";
+                    }
+                    return question;
+                }
+                if (question.type === "same-train-line") {
+                    const lineMatch = stationsShareTransitLine(
+                        hiderStation,
+                        seekerStation,
+                    );
+                    if (lineMatch.known) {
+                        question.same = lineMatch.shared;
+                        return question;
+                    }
+                }
+            }
+        }
+
         const hiderPoint = turf.point([
             $hiderMode.longitude,
             $hiderMode.latitude,

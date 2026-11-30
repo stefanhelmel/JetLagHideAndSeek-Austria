@@ -1,6 +1,7 @@
 import { useStore } from "@nanostores/react";
 
 import { LatitudeLongitude } from "@/components/LatLngPicker";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -9,7 +10,9 @@ import {
 } from "@/components/ui/sidebar-l";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UnitSelect } from "@/components/UnitSelect";
+import { AUSTRIA_PRESETS } from "@/lib/austria-data";
 import {
+    gamePreset,
     hiderMode,
     isLoading,
     questionModified,
@@ -36,6 +39,11 @@ export const RadiusQuestionComponent = ({
     const $hiderMode = useStore(hiderMode);
     const $questions = useStore(questions);
     const $isLoading = useStore(isLoading);
+    const $preset = useStore(gamePreset);
+    const quickRadii =
+        $preset === "austria"
+            ? AUSTRIA_PRESETS.austria.quickRadii
+            : AUSTRIA_PRESETS.vienna.quickRadii;
     const label = `Radius
     ${
         $questions
@@ -79,6 +87,25 @@ export const RadiusQuestionComponent = ({
                             questionModified((data.unit = unit))
                         }
                     />
+                </div>
+                <div className="flex flex-wrap gap-1 px-2 pb-1">
+                    {quickRadii.map((km) => (
+                        <Button
+                            key={km}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-xs"
+                            disabled={!data.drag || $isLoading}
+                            onClick={() => {
+                                data.radius = km;
+                                data.unit = "kilometers";
+                                questionModified();
+                            }}
+                        >
+                            {km < 1 ? `${km * 1000}m` : `${km}km`}
+                        </Button>
+                    ))}
                 </div>
             </SidebarMenuItem>
             <LatitudeLongitude

@@ -18,6 +18,7 @@ import {
     save,
     triggerLocalRefresh,
 } from "@/lib/context";
+import { useI18n } from "@/lib/i18n";
 
 import { AddQuestionDialog } from "./AddQuestionDialog";
 import {
@@ -33,11 +34,14 @@ export const QuestionSidebar = () => {
     const $questions = useStore(questions);
     const $autoSave = useStore(autoSave);
     const $isLoading = useStore(isLoading);
+    const { t } = useI18n();
 
     return (
         <Sidebar>
             <div className="flex items-center justify-between">
-                <h2 className="ml-4 mt-4 font-poppins text-2xl">Questions</h2>
+                <h2 className="ml-4 mt-4 font-poppins text-2xl">
+                    {t.questionsHeading}
+                </h2>
                 <SidebarCloseIcon
                     className="mr-2 visible md:hidden"
                     onClick={() => {
@@ -99,7 +103,7 @@ export const QuestionSidebar = () => {
                         <SidebarMenuItem>
                             <AddQuestionDialog>
                                 <SidebarMenuButton disabled={$isLoading}>
-                                    Add Question
+                                    {t.addQuestion}
                                 </SidebarMenuButton>
                             </AddQuestionDialog>
                         </SidebarMenuItem>
@@ -110,7 +114,7 @@ export const QuestionSidebar = () => {
                                 rel="noopener noreferrer"
                             >
                                 <SidebarMenuButton className="bg-emerald-600 transition-colors">
-                                    Star this on GitHub! It&apos;s free :)
+                                    {t.starUpstream}
                                 </SidebarMenuButton>
                             </a>
                         </SidebarMenuItem>
@@ -121,7 +125,7 @@ export const QuestionSidebar = () => {
                                     onClick={save}
                                     disabled={$isLoading}
                                 >
-                                    Save
+                                    {t.save}
                                 </SidebarMenuButton>
                             </SidebarMenuItem>
                         )}

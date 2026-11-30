@@ -12,7 +12,8 @@ import { toast } from "react-toastify";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDebounce } from "@/hooks/useDebounce";
-import { allowGooglePlusCodes, isLoading } from "@/lib/context";
+import { allowGooglePlusCodes, isLoading, myGpsLocation } from "@/lib/context";
+import { getTranslations } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { determineName, geocode, ICON_COLORS } from "@/maps/api";
 
@@ -429,6 +430,20 @@ export const LatitudeLongitude = ({
                         <Button
                             variant="outline"
                             onClick={() => {
+                                const cachedGps = myGpsLocation.get();
+                                if (
+                                    cachedGps &&
+                                    Date.now() - cachedGps.updatedAt < 30_000
+                                ) {
+                                    onChange(
+                                        cachedGps.latitude,
+                                        cachedGps.longitude,
+                                    );
+                                    toast.success(getTranslations().useMyGps, {
+                                        autoClose: 800,
+                                    });
+                                    return;
+                                }
                                 if (!navigator || !navigator.geolocation)
                                     return alert("Geolocation not supported");
 
@@ -441,13 +456,22 @@ export const LatitudeLongitude = ({
                                                 resolve,
                                                 reject,
                                                 {
-                                                    maximumAge: 0,
+                                                    maximumAge: 10000,
                                                     enableHighAccuracy: true,
                                                 },
                                             );
                                         },
                                     )
                                         .then((position) => {
+                                            myGpsLocation.set({
+                                                latitude:
+                                                    position.coords.latitude,
+                                                longitude:
+                                                    position.coords.longitude,
+                                                accuracy:
+                                                    position.coords.accuracy,
+                                                updatedAt: Date.now(),
+                                            });
                                             onChange(
                                                 position.coords.latitude,
                                                 position.coords.longitude,
@@ -465,7 +489,7 @@ export const LatitudeLongitude = ({
                                 );
                             }}
                             disabled={disabled}
-                            title="Set to current location"
+                            title={getTranslations().useMyGps}
                         >
                             <LocateIcon />
                         </Button>

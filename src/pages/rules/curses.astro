@@ -1,0 +1,166 @@
+---
+import DocsLayout from "@/layouts/DocsLayout.astro";
+import { CARD_DEFINITIONS } from "@/lib/deck";
+
+const timeBonuses = CARD_DEFINITIONS.filter((c) => c.type === "time_bonus");
+const powerups = CARD_DEFINITIONS.filter((c) => c.type === "powerup");
+const curses = CARD_DEFINITIONS.filter((c) => c.type === "curse");
+
+const totalCards = CARD_DEFINITIONS.reduce((acc, c) => acc + c.count, 0);
+const totalBonuses = timeBonuses.reduce((acc, c) => acc + c.count, 0);
+const totalPowerups = powerups.reduce((acc, c) => acc + c.count, 0);
+const totalCurses = curses.reduce((acc, c) => acc + c.count, 0);
+
+const toc = [
+    { id: "split", label: `100-Karten-Split (${totalCards})` },
+    { id: "bonuses", label: `Zeitbonus-Karten (${totalBonuses})` },
+    { id: "powerups", label: `Powerups (${totalPowerups})` },
+    { id: "curses", label: `Alle 24 Flüche (${totalCurses})` },
+];
+---
+
+<DocsLayout
+    title="100-Karten-Deck & 24 Flüche (Metrisch)"
+    description="Official 100-card Hide & Seek deck split (55 Time Bonuses, 21 Powerups, 24 Curses) with Metric values and full clarifications."
+    activeNav="curses"
+    toc={toc}
+>
+    <section id="split" class="rounded-2xl border border-rose-700/40 bg-gradient-to-br from-slate-900 to-rose-950/20 p-5 space-y-3">
+        <h1 class="text-2xl font-bold text-white">
+            Hider Deck: Offizielle 100-Karten-Verteilung &amp; 24 Flüche
+        </h1>
+        <p class="text-slate-300">
+            Exakte Kartenverteilung des offiziellen Hider-Decks — funktioniert im
+            digitalen App-Deck genauso wie mit physischen Spielkarten.
+        </p>
+        <div class="grid grid-cols-3 gap-3 text-center text-xs">
+            <div class="rounded-xl border border-emerald-700/50 bg-emerald-950/30 p-3">
+                <div class="text-xl font-bold text-emerald-300">{totalBonuses}</div>
+                <div class="text-slate-300">Zeitbonus-Karten</div>
+            </div>
+            <div class="rounded-xl border border-blue-700/50 bg-blue-950/30 p-3">
+                <div class="text-xl font-bold text-blue-300">{totalPowerups}</div>
+                <div class="text-slate-300">Powerup-Karten</div>
+            </div>
+            <div class="rounded-xl border border-rose-700/50 bg-rose-950/30 p-3">
+                <div class="text-xl font-bold text-rose-300">{totalCurses}</div>
+                <div class="text-slate-300">Einzigartige Flüche</div>
+            </div>
+        </div>
+    </section>
+
+    <section id="bonuses" class="space-y-3">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            55 Zeitbonus-Karten (S / M / L Skalierung)
+        </h2>
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-900 text-slate-300 uppercase">
+                    <tr>
+                        <th class="px-3 py-2">Stufe</th>
+                        <th class="px-3 py-2">Anzahl im Deck</th>
+                        <th class="px-3 py-2 text-amber-300">Klein (S)</th>
+                        <th class="px-3 py-2 text-emerald-300">Mittel (M)</th>
+                        <th class="px-3 py-2 text-sky-300">Groß (L)</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800 bg-slate-950">
+                    {timeBonuses.map((b) => (
+                        <tr>
+                            <td class="px-3 py-2 font-semibold text-white">{b.titleEn}</td>
+                            <td class="px-3 py-2">{b.count}×</td>
+                            <td class="px-3 py-2">+{b.timeBonusBySize?.[0]} Min.</td>
+                            <td class="px-3 py-2">+{b.timeBonusBySize?.[1]} Min.</td>
+                            <td class="px-3 py-2">+{b.timeBonusBySize?.[2]} Min.</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section id="powerups" class="space-y-3">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            21 Powerup-Karten
+        </h2>
+        <div class="grid gap-3 sm:grid-cols-2">
+            {powerups.map((p) => (
+                <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-1">
+                    <div class="flex items-center justify-between">
+                        <span class="font-bold text-white">{p.titleDe} / {p.titleEn}</span>
+                        <span class="rounded bg-blue-600/30 px-2 py-0.5 text-xs font-bold text-blue-200">
+                            {p.count}× im Deck
+                        </span>
+                    </div>
+                    <p class="text-xs text-slate-300">{p.effectDe}</p>
+                    <p class="text-xs text-slate-400 italic">{p.effectEn}</p>
+                </div>
+            ))}
+        </div>
+    </section>
+
+    <section id="curses" class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+            <h2 class="text-xl font-bold text-white">
+                Alle 24 Flüche (Metrische Werte &amp; Kosten)
+            </h2>
+            <input
+                id="c-search"
+                type="search"
+                placeholder="Fluch suchen..."
+                class="w-full sm:w-64 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-rose-500 focus:outline-none"
+            />
+        </div>
+
+        <div class="grid gap-3 sm:grid-cols-2" id="c-grid">
+            {curses.map((c) => (
+                <div
+                    class="c-card rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2"
+                    data-text={`${c.titleDe} ${c.titleEn} ${c.effectDe} ${c.effectEn} ${c.castingCostDe || ""} ${c.castingCostEn || ""}`.toLowerCase()}
+                >
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <div class="font-bold text-white">{c.titleDe}</div>
+                            <div class="text-xs text-slate-400">{c.titleEn}</div>
+                        </div>
+                        <div class="flex gap-1 shrink-0">
+                            {c.blocksQuestionsOrTransit && (
+                                <span class="rounded bg-rose-600/30 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                                    Blockierend
+                                </span>
+                            )}
+                            {c.blockedInEndgame && (
+                                <span class="rounded bg-amber-600/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                                    Nicht im Endgame
+                                </span>
+                            )}
+                        </div>
+                    </div>
+
+                    <p class="text-xs text-slate-200">{c.effectDe}</p>
+                    <p class="text-xs text-slate-400 italic">{c.effectEn}</p>
+
+                    {(c.castingCostDe || c.castingCostEn) && (
+                        <div class="rounded-lg border border-amber-700/40 bg-amber-950/20 p-2 text-[11px] text-amber-200">
+                            <b>Kosten:</b> {c.castingCostDe || c.castingCostEn}
+                        </div>
+                    )}
+                </div>
+            ))}
+        </div>
+    </section>
+
+    <script is:inline>
+        (function () {
+            const searchEl = document.getElementById("c-search");
+            const cards = Array.from(document.querySelectorAll(".c-card"));
+            searchEl?.addEventListener("input", () => {
+                const q = (searchEl.value || "").trim().toLowerCase();
+                for (const card of cards) {
+                    const t = card.getAttribute("data-text") || "";
+                    card.style.display = !q || t.includes(q) ? "" : "none";
+                }
+            });
+        })();
+    </script>
+</DocsLayout>

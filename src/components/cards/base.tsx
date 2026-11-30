@@ -1,5 +1,11 @@
 import { useStore } from "@nanostores/react";
-import { EyeIcon, EyeOffIcon, LockIcon, UnlockIcon } from "lucide-react";
+import {
+    EyeIcon,
+    EyeOffIcon,
+    LockIcon,
+    SendIcon,
+    UnlockIcon,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { VscChevronDown, VscShare, VscTrash } from "react-icons/vsc";
 
@@ -30,7 +36,9 @@ import {
     SidebarGroupLabel,
     SidebarMenu,
 } from "@/components/ui/sidebar-l";
-import { isLoading, questions } from "@/lib/context";
+import { isLoading, playerRole, questions } from "@/lib/context";
+import { useI18n } from "@/lib/i18n";
+import { askQuestionInRoom, roomState } from "@/lib/room";
 import { cn } from "@/lib/utils";
 
 export const QuestionCard = ({
@@ -61,6 +69,9 @@ export const QuestionCard = ({
     const [isCollapsed, setIsCollapsed] = useState(collapsed ?? false);
     const $questions = useStore(questions);
     const $isLoading = useStore(isLoading);
+    const $room = useStore(roomState);
+    const $role = useStore(playerRole);
+    const { t } = useI18n();
     const copyButtonRef = useRef<HTMLButtonElement>(null);
 
     const toggleCollapse = () => {
@@ -96,7 +107,26 @@ export const QuestionCard = ({
                         )}
                     >
                         <SidebarMenu>{children}</SidebarMenu>
-                        <div className="flex gap-2 pt-2 px-2 justify-center">
+                        <div className="flex flex-wrap gap-2 pt-2 px-2 justify-center">
+                            {$room.connected &&
+                                $role === "seeker" &&
+                                !locked && (
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        className="gap-1 bg-emerald-600 hover:bg-emerald-700"
+                                        disabled={$isLoading}
+                                        onClick={() => {
+                                            const q = $questions.find(
+                                                (x) => x.key === questionKey,
+                                            );
+                                            if (q) void askQuestionInRoom(q);
+                                        }}
+                                    >
+                                        <SendIcon className="h-3.5 w-3.5" />
+                                        {t.askHider}
+                                    </Button>
+                                )}
                             <Dialog>
                                 <DialogTrigger asChild>
                                     <Button variant="outline" size="sm">

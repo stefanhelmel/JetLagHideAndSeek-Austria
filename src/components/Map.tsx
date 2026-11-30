@@ -5,10 +5,18 @@ import "leaflet-contextmenu";
 import { useStore } from "@nanostores/react";
 import * as turf from "@turf/turf";
 import * as L from "leaflet";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { MapContainer, ScaleControl, TileLayer } from "react-leaflet";
 import { toast } from "react-toastify";
 
+import {
+    AUSTRIA_PRESETS,
+    getLocationBadgeAt,
+    loadAustriaLaender,
+    loadViennaBezirke,
+    loadViennaUBahnLines,
+    loadViennaUBahnStations,
+} from "@/lib/austria-data";
 import {
     additionalMapGeoLocations,
     addQuestion,
@@ -16,19 +24,37 @@ import {
     autoZoom,
     baseTileLayer,
     followMe,
+    gamePreset,
+    gpsTrackingEnabled,
+    hiderAnchorStation,
     hiderMode,
+    hidingRadius,
+    hidingRadiusUnits,
     isLoading,
     leafletMapContext,
     mapGeoJSON,
     mapGeoLocation,
+    myGpsLocation,
+    peerSeekerLocations,
     permanentOverlay,
+    pickingHiderSpot,
     planningModeEnabled,
+    playerRole,
     polyGeoJSON,
     questionFinishedMapData,
     questions,
+    quickThermoStart,
+    showDistrictOverlay,
+    showTransitOverlay,
     thunderforestApiKey,
     triggerLocalRefresh,
 } from "@/lib/context";
+import { formatMsg, getTranslations } from "@/lib/i18n";
+import {
+    askQuestionInRoom,
+    broadcastSeekerLocation,
+    roomState,
+} from "@/lib/room";
 import { cn } from "@/lib/utils";
 import { applyQuestionsToMapGeoData, holedMask } from "@/maps";
 import { hiderifyQuestion } from "@/maps";
@@ -91,6 +117,17 @@ const getTileLayer = (tileLayer: string, thunderforestApiKey: string) => {
                 );
             break;
 
+        case "basemap_at":
+            return (
+                <TileLayer
+                    attribution='Datenquelle: <a href="https://www.basemap.at">basemap.at</a>; &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+                    url="https://mapsneu.wien.gv.at/basemap/geolandbasemap/normal/google3857/{z}/{y}/{x}.png"
+                    maxZoom={19}
+                    minZoom={2}
+                    noWrap
+                />
+            );
+
         case "osmcarto":
             return (
                 <TileLayer
@@ -122,8 +159,17 @@ export const Map = ({ className }: { className?: string }) => {
     const $baseTileLayer = useStore(baseTileLayer);
     const $thunderforestApiKey = useStore(thunderforestApiKey);
     const $hiderMode = useStore(hiderMode);
+    const $hidingRadius = useStore(hidingRadius);
+    const $hidingRadiusUnits = useStore(hidingRadiusUnits);
     const $isLoading = useStore(isLoading);
     const $followMe = useStore(followMe);
+    const $gpsTrackingEnabled = useStore(gpsTrackingEnabled);
+    const $showDistrictOverlay = useStore(showDistrictOverlay);
+    const $showTransitOverlay = useStore(showTransitOverlay);
+    const $gamePreset = useStore(gamePreset);
+    const $playerRole = useStore(playerRole);
+    const $hiderAnchorStation = useStore(hiderAnchorStation);
+    const $peerSeekerLocations = useStore(peerSeekerLocations);
     const $permanentOverlay = useStore(permanentOverlay);
     const map = useStore(leafletMapContext);
 
@@ -135,6 +181,7 @@ export const Map = ({ className }: { className?: string }) => {
         () => ({ current: null as number | null }),
         [],
     );
+    const lastGpsBroadcastRef = useRef<number>(0);
 
     const refreshQuestions = async (focus: boolean = false) => {
         if (!map) return;
@@ -244,13 +291,26 @@ export const Map = ({ className }: { className?: string }) => {
         () => (
             <MapContainer
                 center={$mapGeoLocation.geometry.coordinates}
-                zoom={5}
+                zoom={$gamePreset === "austria" ? 7 : 12}
                 className={cn("w-[500px] h-[500px]", className)}
                 ref={leafletMapContext.set}
                 // @ts-expect-error Typing doesn't update from react-contextmenu
                 contextmenu={true}
-                contextmenuWidth={140}
+                contextmenuWidth={165}
                 contextmenuItems={[
+                    {
+                        text: "Same Vienna District",
+                        callback: (e: any) =>
+                            addQuestion({
+                                id: "matching",
+                                data: {
+                                    lat: e.latlng.lat,
+                                    lng: e.latlng.lng,
+                                    type: "vienna-district",
+                                    same: true,
+                                },
+                            }),
+                    },
                     {
                         text: "Add Radius",
                         callback: (e: any) =>
@@ -265,12 +325,16 @@ export const Map = ({ className }: { className?: string }) => {
                     {
                         text: "Add Thermometer",
                         callback: (e: any) => {
+                            const spacingKm =
+                                gamePreset.get() === "austria"
+                                    ? AUSTRIA_PRESETS.austria.defaultThermometerKm
+                                    : AUSTRIA_PRESETS.vienna.defaultThermometerKm;
                             const destination = turf.destination(
                                 [e.latlng.lng, e.latlng.lat],
-                                5,
+                                spacingKm,
                                 90,
                                 {
-                                    units: "miles",
+                                    units: "kilometers",
                                 },
                             );
 
@@ -398,7 +462,7 @@ export const Map = ({ className }: { className?: string }) => {
         if (!map) return;
 
         refreshQuestions(true);
-    }, [$questions, map, $hiderMode]);
+    }, [$questions, map, $hiderMode, $mapGeoLocation]);
 
     useEffect(() => {
         const intervalId = setInterval(async () => {
@@ -445,7 +509,8 @@ export const Map = ({ className }: { className?: string }) => {
 
     useEffect(() => {
         if (!map) return;
-        if (!$followMe) {
+        const active = $followMe || $gpsTrackingEnabled;
+        if (!active) {
             if (followMeMarkerRef.current) {
                 map.removeLayer(followMeMarkerRef.current);
                 followMeMarkerRef.current = null;
@@ -457,10 +522,31 @@ export const Map = ({ className }: { className?: string }) => {
             return;
         }
 
+        if (!navigator?.geolocation) {
+            toast.error("Geolocation not supported.");
+            followMe.set(false);
+            gpsTrackingEnabled.set(false);
+            return;
+        }
+
         geoWatchIdRef.current = navigator.geolocation.watchPosition(
             (pos) => {
                 const lat = pos.coords.latitude;
                 const lng = pos.coords.longitude;
+                const gpsPoint = {
+                    latitude: lat,
+                    longitude: lng,
+                    accuracy: pos.coords.accuracy,
+                    updatedAt: Date.now(),
+                };
+                myGpsLocation.set(gpsPoint);
+
+                const now = Date.now();
+                if (now - lastGpsBroadcastRef.current >= 10_000) {
+                    lastGpsBroadcastRef.current = now;
+                    void broadcastSeekerLocation(gpsPoint);
+                }
+
                 if (followMeMarkerRef.current) {
                     followMeMarkerRef.current.setLatLng([lat, lng]);
                 } else {
@@ -478,6 +564,7 @@ export const Map = ({ className }: { className?: string }) => {
             () => {
                 toast.error("Unable to access your location.");
                 followMe.set(false);
+                gpsTrackingEnabled.set(false);
             },
             { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
         );
@@ -491,7 +578,276 @@ export const Map = ({ className }: { className?: string }) => {
                 geoWatchIdRef.current = null;
             }
         };
-    }, [$followMe, map]);
+    }, [$followMe, $gpsTrackingEnabled, map]);
+
+    // Vienna Bezirke / Austria Bundeslaender border overlay
+    useEffect(() => {
+        if (!map) return;
+        let cancelled = false;
+
+        map.eachLayer((layer: any) => {
+            if (layer.austriaOverlayGeoJSON) map.removeLayer(layer);
+        });
+
+        if (!$showDistrictOverlay) return;
+
+        const loader =
+            $gamePreset === "austria" ? loadAustriaLaender : loadViennaBezirke;
+
+        loader()
+            .then((fc) => {
+                if (cancelled) return;
+                const overlay = L.geoJSON(fc as any, {
+                    style: {
+                        color: "#1e40af",
+                        weight: 1.5,
+                        dashArray: "4 4",
+                        fillColor: "#3b82f6",
+                        fillOpacity: 0.03,
+                    },
+                    onEachFeature: (feature, layer) => {
+                        const label =
+                            feature?.properties?.fullName ||
+                            feature?.properties?.name;
+                        if (label) {
+                            layer.bindTooltip(label, { sticky: true });
+                        }
+                    },
+                });
+                // @ts-expect-error marker flag for cleanup
+                overlay.austriaOverlayGeoJSON = true;
+                overlay.addTo(map);
+                overlay.bringToBack();
+            })
+            .catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [$showDistrictOverlay, $gamePreset, map]);
+
+    // Vienna U-Bahn lines & stations overlay
+    useEffect(() => {
+        if (!map) return;
+        let cancelled = false;
+
+        map.eachLayer((layer: any) => {
+            if (layer.viennaTransitLayer) map.removeLayer(layer);
+        });
+
+        if (!$showTransitOverlay) return;
+
+        const UBAHN_COLORS: Record<string, string> = {
+            U1: "#e20613",
+            U2: "#a762a3",
+            U3: "#ef7c00",
+            U4: "#00963f",
+            U6: "#9d6930",
+        };
+
+        Promise.all([loadViennaUBahnLines(), loadViennaUBahnStations()])
+            .then(([linesFc, stationsFc]) => {
+                if (cancelled) return;
+                const linesLayer = L.geoJSON(linesFc as any, {
+                    style: (feature) => ({
+                        color: feature?.properties?.color || "#e20613",
+                        weight: 3.5,
+                        opacity: 0.85,
+                    }),
+                    onEachFeature: (feature, layer) => {
+                        const line = feature?.properties?.line;
+                        if (line) {
+                            layer.bindTooltip(`Wiener Linien ${line}`, {
+                                sticky: true,
+                            });
+                        }
+                    },
+                });
+                // @ts-expect-error marker flag for cleanup
+                linesLayer.viennaTransitLayer = true;
+                linesLayer.addTo(map);
+
+                const stationsLayer = L.geoJSON(stationsFc as any, {
+                    pointToLayer: (feature, latlng) => {
+                        const lines: string[] = Array.isArray(
+                            feature?.properties?.lines,
+                        )
+                            ? feature.properties.lines
+                            : [];
+                        const primary = lines[0] || "U1";
+                        const marker = L.circleMarker(latlng, {
+                            radius: 4.5,
+                            color: "#ffffff",
+                            weight: 1.5,
+                            fillColor: UBAHN_COLORS[primary] || "#0f172a",
+                            fillOpacity: 0.95,
+                        });
+                        const name = feature?.properties?.name || "U-Bahn";
+                        const lineStr =
+                            lines.length > 0 ? ` (${lines.join(", ")})` : "";
+                        marker.bindTooltip(`${name}${lineStr}`);
+                        return marker;
+                    },
+                });
+                // @ts-expect-error marker flag for cleanup
+                stationsLayer.viennaTransitLayer = true;
+                stationsLayer.addTo(map);
+            })
+            .catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [$showTransitOverlay, map]);
+
+    // Private Hider spot marker, Anchor Station & hiding radius circle (visible ONLY to Hider)
+    useEffect(() => {
+        if (!map) return;
+        map.eachLayer((layer: any) => {
+            if (layer.hiderSecretLayer) map.removeLayer(layer);
+        });
+
+        if ($playerRole !== "hider") return;
+        if ($hiderMode === false && !$hiderAnchorStation) return;
+
+        const radiusMeters = turf.convertLength(
+            $hidingRadius,
+            $hidingRadiusUnits,
+            "meters",
+        );
+
+        const zoneCenter: [number, number] | null = $hiderAnchorStation
+            ? [$hiderAnchorStation.lat, $hiderAnchorStation.lng]
+            : $hiderMode !== false
+              ? [$hiderMode.latitude, $hiderMode.longitude]
+              : null;
+
+        if (zoneCenter) {
+            const circle = L.circle(zoneCenter, {
+                radius: radiusMeters,
+                color: "#10b981",
+                weight: 2,
+                dashArray: "6 4",
+                fillColor: "#10b981",
+                fillOpacity: 0.12,
+                interactive: false,
+            });
+            // @ts-expect-error marker flag for cleanup
+            circle.hiderSecretLayer = true;
+            circle.addTo(map);
+        }
+
+        if ($hiderAnchorStation) {
+            const anchorPin = L.circleMarker(
+                [$hiderAnchorStation.lat, $hiderAnchorStation.lng],
+                {
+                    radius: 8,
+                    color: "#ffffff",
+                    weight: 2,
+                    fillColor: "#f59e0b",
+                    fillOpacity: 1,
+                },
+            ).bindTooltip(
+                `Zone: ${$hiderAnchorStation.name} (${Math.round(radiusMeters)} m)`,
+            );
+            // @ts-expect-error marker flag for cleanup
+            anchorPin.hiderSecretLayer = true;
+            anchorPin.addTo(map);
+        }
+
+        if ($hiderMode !== false) {
+            const pin = L.circleMarker(
+                [$hiderMode.latitude, $hiderMode.longitude],
+                {
+                    radius: 7,
+                    color: "#ffffff",
+                    weight: 2,
+                    fillColor: "#059669",
+                    fillOpacity: 1,
+                },
+            ).bindTooltip(getTranslations().roleHider);
+            // @ts-expect-error marker flag for cleanup
+            pin.hiderSecretLayer = true;
+            pin.addTo(map);
+        }
+    }, [
+        $hiderMode,
+        $hiderAnchorStation,
+        $playerRole,
+        $hidingRadius,
+        $hidingRadiusUnits,
+        map,
+    ]);
+
+    // Live Peer Seeker markers in room
+    useEffect(() => {
+        if (!map) return;
+        map.eachLayer((layer: any) => {
+            if (layer.peerSeekerLayer) map.removeLayer(layer);
+        });
+
+        for (const peer of Object.values($peerSeekerLocations)) {
+            const marker = L.circleMarker([peer.latitude, peer.longitude], {
+                radius: 6,
+                color: "#ffffff",
+                weight: 2,
+                fillColor: "#2563eb",
+                fillOpacity: 0.9,
+            }).bindTooltip(peer.name, { permanent: true, direction: "top" });
+            // @ts-expect-error marker flag for cleanup
+            marker.peerSeekerLayer = true;
+            marker.addTo(map);
+        }
+    }, [$peerSeekerLocations, map]);
+
+    // Map click handler for Picking Hider Spot and 2-tap Quick Thermometer
+    useEffect(() => {
+        if (!map) return;
+
+        const onMapClick = (e: L.LeafletMouseEvent) => {
+            if (pickingHiderSpot.get()) {
+                const { lat, lng } = e.latlng;
+                hiderMode.set({ latitude: lat, longitude: lng });
+                pickingHiderSpot.set(false);
+                void getLocationBadgeAt(lat, lng).then((place) => {
+                    const dict = getTranslations();
+                    toast.success(
+                        formatMsg(dict.hiderSpotLockedToast, {
+                            place:
+                                place ||
+                                `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+                        }),
+                    );
+                });
+                return;
+            }
+
+            const thermoStart = quickThermoStart.get();
+            if (thermoStart) {
+                quickThermoStart.set(null);
+                const payload = {
+                    id: "thermometer" as const,
+                    data: {
+                        latA: thermoStart.lat,
+                        lngA: thermoStart.lng,
+                        latB: e.latlng.lat,
+                        lngB: e.latlng.lng,
+                        warmer: true,
+                    },
+                };
+                if (roomState.get().connected && playerRole.get() === "seeker") {
+                    void askQuestionInRoom(payload);
+                } else {
+                    addQuestion(payload);
+                }
+            }
+        };
+
+        map.on("click", onMapClick);
+        return () => {
+            map.off("click", onMapClick);
+        };
+    }, [map]);
 
     useEffect(() => {
         if (!map) return;

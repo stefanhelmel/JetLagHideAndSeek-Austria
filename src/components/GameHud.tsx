@@ -1,0 +1,1251 @@
+import { useStore } from "@nanostores/react";
+import * as turf from "@turf/turf";
+import {
+    AlertTriangle,
+    BookOpen,
+    Camera,
+    Clock,
+    Crosshair,
+    Dices,
+    Layers,
+    Lock,
+    MapPin,
+    Radio,
+    Search,
+    Send,
+    Shuffle,
+    ShieldBan,
+    Timer,
+    TrainFront,
+    Unlock,
+    X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { toast } from "react-toastify";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+    AUSTRIA_PRESETS,
+    findNearestBundledStation,
+    getAssetUrl,
+    getLocationBadgeAt,
+    type HiderAnchorStation,
+    isPointInAustriaBbox,
+    searchBundledStations,
+} from "@/lib/austria-data";
+import {
+    addQuestion,
+    applyRegionPreset,
+    autoReplyInRoom,
+    followMe,
+    gameControlModalOpen,
+    gamePreset,
+    gpsTrackingEnabled,
+    hiderAnchorStation,
+    hiderDeckModalOpen,
+    hiderMode,
+    investigationModalOpen,
+    leafletMapContext,
+    liveRoomModalOpen,
+    myGpsLocation,
+    pendingIncomingQuestions,
+    pickingHiderSpot,
+    playerRole,
+    quickStartDismissed,
+    quickThermoStart,
+    rulesDiceModalOpen,
+    showDistrictOverlay,
+    showTransitOverlay,
+} from "@/lib/context";
+import { cardMode, hiderDeckState, playPowerupCard } from "@/lib/deck";
+import {
+    formatDurationMs,
+    gameSession,
+    getCurrentRunMs,
+    setGameSizeRule,
+    useGameTimers,
+} from "@/lib/game-session";
+import { useI18n } from "@/lib/i18n";
+import {
+    answerPhotoQuestion,
+    askQuestionInRoom,
+    broadcastGameSessionSync,
+    compressImageToDataUrl,
+    dismissIncomingQuestion,
+    randomizeActiveQuestion,
+    roomState,
+    sendHiderAnswer,
+    vetoActiveQuestion,
+} from "@/lib/room";
+import { GAME_SIZE_CONFIG, type GameSize } from "@/lib/rules";
+import { questionSchema } from "@/maps/schema";
+
+function describeQuestionShort(q: any, isDe: boolean): string {
+    if (!q) return isDe ? "Frage" : "Question";
+    switch (q.id) {
+        case "radius":
+            return `Radar ${q.data.radius} ${q.data.unit}`;
+        case "thermometer":
+            return isDe
+                ? "Thermometer (Start → Ziel)"
+                : "Thermometer (Start → End)";
+        case "matching":
+            if (q.data.type === "vienna-district") {
+                return isDe
+                    ? "Gleicher Wiener Bezirk?"
+                    : "Same Vienna District?";
+            }
+            if (q.data.type === "zone") {
+                return isDe
+                    ? `Gleiche Zone (OSM ${q.data.cat?.adminLevel ?? 9})?`
+                    : `Same Zone (OSM ${q.data.cat?.adminLevel ?? 9})?`;
+            }
+            return `Matching: ${q.data.type}`;
+        case "measuring":
+            return `Measuring: ${q.data.type}`;
+        case "tentacles":
+            return `Tentacles: ${q.data.locationType} (${q.data.radius} ${q.data.unit})`;
+        default:
+            return "Question";
+    }
+}
+
+export const GameHud = () => {
+    const $preset = useStore(gamePreset);
+    const $role = useStore(playerRole);
+    const $room = useStore(roomState);
+    const $districtOverlay = useStore(showDistrictOverlay);
+    const $transitOverlay = useStore(showTransitOverlay);
+    const $gps = useStore(myGpsLocation);
+    const $gpsOn = useStore(gpsTrackingEnabled);
+    const $hider = useStore(hiderMode);
+    const $anchorStation = useStore(hiderAnchorStation);
+    const $quickDismissed = useStore(quickStartDismissed);
+    const $pickingHider = useStore(pickingHiderSpot);
+    const $thermoStart = useStore(quickThermoStart);
+    const $pending = useStore(pendingIncomingQuestions);
+    const $autoReply = useStore(autoReplyInRoom);
+    const $session = useStore(gameSession);
+    const $deckState = useStore(hiderDeckState);
+    const $cardMode = useStore(cardMode);
+    const map = useStore(leafletMapContext);
+    const now = useGameTimers();
+    const { lang, toggleLang, t, fmt } = useI18n();
+    const isDe = lang === "de";
+
+    const [radiusPopoverOpen, setRadiusPopoverOpen] = useState(false);
+    const [stationPickerOpen, setStationPickerOpen] = useState(false);
+    const [stationQuery, setStationQuery] = useState("");
+    const [stationResults, setStationResults] = useState<HiderAnchorStation[]>(
+        [],
+    );
+    const [gpsDistrictBadge, setGpsDistrictBadge] = useState<string | null>(
+        null,
+    );
+    const [hiderDistrictBadge, setHiderDistrictBadge] = useState<string | null>(
+        null,
+    );
+
+    const sizeCfg = GAME_SIZE_CONFIG[$session.gameSize];
+    const runMs = getCurrentRunMs($session, now);
+    const activeQ = $session.activeQuestion;
+    const hasPendingDraws =
+        Boolean($deckState.activeBatch) || $deckState.pendingQueue.length > 0;
+
+    const vetoCard = $deckState.hand.find((c) => c.defId === "veto");
+    const randomizeCard = $deckState.hand.find((c) => c.defId === "randomize");
+
+    const quickRadarOptions =
+        $preset === "austria" ? [5, 10, 15, 40, 80] : [0.5, 1, 2, 5, 10];
+
+    useEffect(() => {
+        if (!$gps) {
+            setGpsDistrictBadge(null);
+            return;
+        }
+        let cancelled = false;
+        getLocationBadgeAt($gps.latitude, $gps.longitude)
+            .then((badge) => {
+                if (!cancelled) setGpsDistrictBadge(badge);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [$gps?.latitude, $gps?.longitude]);
+
+    useEffect(() => {
+        if ($hider === false) {
+            setHiderDistrictBadge(null);
+            return;
+        }
+        let cancelled = false;
+        getLocationBadgeAt($hider.latitude, $hider.longitude)
+            .then((badge) => {
+                if (!cancelled) {
+                    setHiderDistrictBadge(
+                        badge ||
+                            `${$hider.latitude.toFixed(4)}, ${$hider.longitude.toFixed(4)}`,
+                    );
+                }
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [$hider]);
+
+    useEffect(() => {
+        if (!stationPickerOpen) return;
+        let cancelled = false;
+        searchBundledStations(stationQuery, $preset, 10)
+            .then((list) => {
+                if (!cancelled) setStationResults(list);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [stationPickerOpen, stationQuery, $preset]);
+
+    const handleSwitchGameSize = (sz: GameSize) => {
+        setGameSizeRule(sz);
+        void broadcastGameSessionSync();
+        const cfg = GAME_SIZE_CONFIG[sz];
+        toast.info(
+            isDe
+                ? `${cfg.labelDe}: ${cfg.hidingPeriodMin}m Versteck · ${cfg.hidingZoneRadiusMeters}m Zone · Bonus ${cfg.timeBonusMinutes[0]}–${cfg.timeBonusMinutes[4]}m · ${cfg.tentaclesAllowed ? "Tentakel aktiv" : "Keine Tentakel"}`
+                : `${cfg.labelEn}: ${cfg.hidingPeriodMin}m hide · ${cfg.hidingZoneRadiusMeters}m zone · Bonus ${cfg.timeBonusMinutes[0]}–${cfg.timeBonusMinutes[4]}m · ${cfg.tentaclesAllowed ? "Tentacles ON" : "No Tentacles"}`,
+            { autoClose: 3000 },
+        );
+    };
+
+    const autoSelectNearestAnchorStation = async (
+        lat: number,
+        lng: number,
+        maxKm = 2,
+    ) => {
+        if (!isPointInAustriaBbox(lat, lng)) return null;
+        const match = await findNearestBundledStation(lat, lng, "all");
+        if (match && match.distanceKm <= maxKm) {
+            hiderAnchorStation.set(match.station);
+            return match;
+        }
+        return null;
+    };
+
+    const hiderDistanceFromAnchorMeters = (() => {
+        if (!$anchorStation || $hider === false) return null;
+        const km = turf.distance(
+            turf.point([$anchorStation.lng, $anchorStation.lat]),
+            turf.point([$hider.longitude, $hider.latitude]),
+            { units: "kilometers" },
+        );
+        return Math.round(km * 1000);
+    })();
+    const hiderOutsideZone =
+        hiderDistanceFromAnchorMeters !== null &&
+        hiderDistanceFromAnchorMeters > sizeCfg.hidingZoneRadiusMeters;
+
+    const getQueryCoords = (): { lat: number; lng: number } | null => {
+        if ($gps) {
+            return { lat: $gps.latitude, lng: $gps.longitude };
+        }
+        if (map) {
+            const c = map.getCenter();
+            return { lat: c.lat, lng: c.lng };
+        }
+        return null;
+    };
+
+    const toggleGps = () => {
+        const next = !$gpsOn && !followMe.get();
+        gpsTrackingEnabled.set(next);
+        followMe.set(next);
+    };
+
+    const handleSwitchPreset = (key: "vienna" | "austria") => {
+        applyRegionPreset(key);
+        setGameSizeRule(key === "austria" ? "large" : "medium");
+        const cfg = AUSTRIA_PRESETS[key];
+        if (map) {
+            map.setView(cfg.center, cfg.zoom);
+        }
+        void broadcastGameSessionSync();
+    };
+
+    const submitOrAddQuestion = async (
+        rawQuestion: unknown,
+        meta?: {
+            catalogId?: string;
+            category?: "matching" | "radar";
+            titleDe?: string;
+            titleEn?: string;
+        },
+    ) => {
+        const parsed = questionSchema.parse(rawQuestion);
+        if ($room.connected && $role === "seeker") {
+            await askQuestionInRoom(parsed, meta);
+        } else {
+            addQuestion(parsed);
+        }
+    };
+
+    const handleQuickDistrict = async () => {
+        const coords = getQueryCoords();
+        if (!coords) return;
+        if ($preset === "austria") {
+            await submitOrAddQuestion(
+                {
+                    id: "matching",
+                    data: {
+                        type: "zone",
+                        lat: coords.lat,
+                        lng: coords.lng,
+                        cat: { adminLevel: 4 },
+                        same: true,
+                    },
+                },
+                {
+                    catalogId: "match-admin-1",
+                    category: "matching",
+                    titleDe: "1. Verwaltungsebene (Bundesland)",
+                    titleEn: "1st Admin Division (Bundesland)",
+                },
+            );
+        } else {
+            await submitOrAddQuestion(
+                {
+                    id: "matching",
+                    data: {
+                        type: "vienna-district",
+                        lat: coords.lat,
+                        lng: coords.lng,
+                        same: true,
+                    },
+                },
+                {
+                    catalogId: "match-admin-4",
+                    category: "matching",
+                    titleDe: "4. Verwaltungsebene (Wiener Gemeindebezirk)",
+                    titleEn: "4th Admin Division (Vienna District)",
+                },
+            );
+        }
+    };
+
+    const handleQuickRadar = async (km: number) => {
+        const coords = getQueryCoords();
+        if (!coords) return;
+        setRadiusPopoverOpen(false);
+        const label = km < 1 ? `Radar ${km * 1000} m` : `Radar ${km} km`;
+        await submitOrAddQuestion(
+            {
+                id: "radius",
+                data: {
+                    lat: coords.lat,
+                    lng: coords.lng,
+                    radius: km,
+                    unit: "kilometers",
+                    within: true,
+                },
+            },
+            {
+                catalogId: `radar-${km === 0.5 ? "500m" : `${km}km`}`,
+                category: "radar",
+                titleDe: label,
+                titleEn: label,
+            },
+        );
+    };
+
+    const handleLockHiderGps = () => {
+        if ($gps) {
+            hiderMode.set({
+                latitude: $gps.latitude,
+                longitude: $gps.longitude,
+            });
+            pickingHiderSpot.set(false);
+            if (!hiderAnchorStation.get()) {
+                void autoSelectNearestAnchorStation(
+                    $gps.latitude,
+                    $gps.longitude,
+                    1,
+                ).then((m) => {
+                    if (m) {
+                        toast.info(
+                            isDe
+                                ? `Anchor-Station: ${m.station.name}`
+                                : `Anchor station: ${m.station.name}`,
+                        );
+                    }
+                });
+            }
+            getLocationBadgeAt($gps.latitude, $gps.longitude).then((place) => {
+                toast.success(
+                    fmt(t.hiderSpotLockedToast, {
+                        place:
+                            place ||
+                            `${$gps.latitude.toFixed(4)}, ${$gps.longitude.toFixed(4)}`,
+                    }),
+                );
+            });
+            return;
+        }
+        if (typeof navigator !== "undefined" && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const { latitude, longitude, accuracy } = pos.coords;
+                    myGpsLocation.set({
+                        latitude,
+                        longitude,
+                        accuracy,
+                        updatedAt: Date.now(),
+                    });
+                    gpsTrackingEnabled.set(true);
+                    followMe.set(true);
+                    hiderMode.set({ latitude, longitude });
+                    if (!hiderAnchorStation.get()) {
+                        void autoSelectNearestAnchorStation(
+                            latitude,
+                            longitude,
+                            1,
+                        ).then((m) => {
+                            if (m) {
+                                toast.info(
+                                    isDe
+                                        ? `Anchor-Station: ${m.station.name}`
+                                        : `Anchor station: ${m.station.name}`,
+                                );
+                            }
+                        });
+                    }
+                    getLocationBadgeAt(latitude, longitude).then((place) => {
+                        toast.success(
+                            fmt(t.hiderSpotLockedToast, {
+                                place:
+                                    place ||
+                                    `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
+                            }),
+                        );
+                    });
+                },
+                () => {
+                    pickingHiderSpot.set(true);
+                    toast.info(t.pickHiderHint);
+                },
+                { enableHighAccuracy: true, timeout: 10000 },
+            );
+        }
+    };
+
+    const handlePhotoUpload = async (
+        requestId: string,
+        file: File | undefined,
+    ) => {
+        if (!file) return;
+        try {
+            const dataUrl = await compressImageToDataUrl(file);
+            await answerPhotoQuestion(requestId, { photoDataUrl: dataUrl });
+        } catch {
+            toast.error(isDe ? "Foto-Upload fehlgeschlagen" : "Photo upload failed");
+        }
+    };
+
+    const timerPillText = (() => {
+        if ($session.phase === "hiding_period" && $session.hidingPeriodEndsAt) {
+            return `HIDE ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))}`;
+        }
+        if ($session.phase === "moving" && $session.moveEndsAt) {
+            return `MOVE ${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}`;
+        }
+        if ($session.phase === "endgame") {
+            return `ENDGAME ${formatDurationMs(runMs)}`;
+        }
+        if ($session.phase === "paused") {
+            return `PAUSE ${formatDurationMs(runMs)}`;
+        }
+        return formatDurationMs(runMs);
+    })();
+
+    return (
+        <div className="pointer-events-none fixed inset-0 z-[1025] flex flex-col justify-between p-2 sm:p-3">
+            {/* Single Clean Top Game Bar */}
+            <div className="flex flex-col items-center gap-1.5 px-10 pt-1">
+                <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-white shadow-lg backdrop-blur">
+                    <div className="flex items-center rounded-full bg-slate-800 p-0.5">
+                        <button
+                            type="button"
+                            onClick={() => handleSwitchPreset("vienna")}
+                            className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                                $preset === "vienna"
+                                    ? "bg-blue-600 text-white"
+                                    : "text-slate-300 hover:text-white"
+                            }`}
+                        >
+                            {t.presetVienna}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleSwitchPreset("austria")}
+                            className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                                $preset === "austria"
+                                    ? "bg-blue-600 text-white"
+                                    : "text-slate-300 hover:text-white"
+                            }`}
+                        >
+                            {t.presetAustria}
+                        </button>
+                    </div>
+
+                    {/* Direct 1-Tap S | M | L Game Size Switcher */}
+                    <div
+                        className="flex items-center rounded-full bg-slate-800 p-0.5"
+                        title={
+                            isDe
+                                ? "Spielgröße wählen (Klein / Mittel / Groß)"
+                                : "Select game size (Small / Medium / Large)"
+                        }
+                    >
+                        {(["small", "medium", "large"] as GameSize[]).map(
+                            (sz) => {
+                                const c = GAME_SIZE_CONFIG[sz];
+                                const active = $session.gameSize === sz;
+                                return (
+                                    <button
+                                        key={sz}
+                                        type="button"
+                                        onClick={() => handleSwitchGameSize(sz)}
+                                        className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                            active
+                                                ? "bg-amber-500 text-slate-950"
+                                                : "text-slate-300 hover:text-white"
+                                        }`}
+                                    >
+                                        {c.shortLabel}
+                                    </button>
+                                );
+                            },
+                        )}
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={() => gameControlModalOpen.set(true)}
+                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-mono font-semibold transition ${
+                            $session.phase === "endgame"
+                                ? "bg-rose-600 text-white"
+                                : $session.phase === "moving"
+                                  ? "bg-amber-600 text-white"
+                                  : "bg-slate-800 text-emerald-300 hover:bg-slate-700"
+                        }`}
+                        title={isDe ? "Runde & Timer" : "Round & Timers"}
+                    >
+                        <Timer className="h-3.5 w-3.5" />
+                        <span>{timerPillText}</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => liveRoomModalOpen.set(true)}
+                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                            $room.connected
+                                ? "bg-emerald-600 text-white"
+                                : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                    >
+                        <Radio className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">
+                            {$room.connected ? $room.roomCode : t.liveRoom}
+                        </span>
+                        <span className="opacity-80">
+                            {$role === "hider"
+                                ? t.roleHider
+                                : $role === "seeker"
+                                  ? t.roleSeeker
+                                  : "Solo"}
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() =>
+                            showDistrictOverlay.set(!$districtOverlay)
+                        }
+                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                            $districtOverlay
+                                ? "bg-indigo-600 text-white"
+                                : "bg-slate-800 text-slate-300"
+                        }`}
+                        title={
+                            $preset === "austria"
+                                ? t.statesToggle
+                                : t.districtsToggle
+                        }
+                    >
+                        <Layers className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => showTransitOverlay.set(!$transitOverlay)}
+                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                            $transitOverlay
+                                ? "bg-red-600 text-white"
+                                : "bg-slate-800 text-slate-300 hover:text-white"
+                        }`}
+                        title={
+                            isDe
+                                ? "Wiener U-Bahn Linien (U1–U6)"
+                                : "Vienna U-Bahn Lines (U1–U6)"
+                        }
+                    >
+                        <TrainFront className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={toggleGps}
+                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                            $gpsOn
+                                ? "bg-sky-600 text-white"
+                                : "bg-slate-800 text-slate-300 hover:text-white"
+                        }`}
+                        title={$gpsOn ? t.gpsActive : t.gpsEnable}
+                    >
+                        <Crosshair className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={toggleLang}
+                        className="rounded-full bg-slate-800 px-2 py-0.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                        {lang.toUpperCase()}
+                    </button>
+                </div>
+
+                {/* Compact Quick-Start Banner in Setup Phase */}
+                {$session.phase === "setup" && !$quickDismissed && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur">
+                        <span className="font-medium">
+                            {$preset === "austria"
+                                ? isDe
+                                    ? "Österreich"
+                                    : "Austria"
+                                : isDe
+                                  ? "Wien"
+                                  : "Vienna"}{" "}
+                            · <b>{sizeCfg.shortLabel}</b> ({sizeCfg.hidingPeriodMin}
+                            m / {sizeCfg.hidingZoneRadiusMeters}m)
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => liveRoomModalOpen.set(true)}
+                            className="rounded-md bg-emerald-600/90 px-2 py-0.5 font-semibold text-white hover:bg-emerald-600"
+                        >
+                            1. {isDe ? "Raum teilen (QR)" : "Share Room"}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => gameControlModalOpen.set(true)}
+                            className="rounded-md bg-blue-600/90 px-2 py-0.5 font-semibold text-white hover:bg-blue-600"
+                        >
+                            2. {isDe ? "Runde starten" : "Start Round"}
+                        </button>
+                        <a
+                            href={getAssetUrl("manual")}
+                            className="rounded-md bg-slate-800 px-2 py-0.5 font-medium text-amber-300 hover:bg-slate-700"
+                        >
+                            📘 {isDe ? "Handbuch" : "Manual"}
+                        </a>
+                        <a
+                            href={getAssetUrl("rules")}
+                            className="rounded-md bg-slate-800 px-2 py-0.5 font-medium text-sky-300 hover:bg-slate-700"
+                        >
+                            📖 {isDe ? "Regeln" : "Rules"}
+                        </a>
+                        <button
+                            type="button"
+                            onClick={() => quickStartDismissed.set(true)}
+                            className="ml-0.5 text-slate-400 hover:text-white"
+                            aria-label="Dismiss"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            {/* Bottom HUD */}
+            <div className="flex flex-col items-center gap-2 pb-1">
+                {/* Active Question Countdown Banner for Seekers */}
+                {$role === "seeker" && activeQ && (
+                    <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-500/70 bg-slate-900/95 px-3 py-1 text-xs text-amber-200 shadow-lg">
+                        <Clock className="h-3.5 w-3.5 text-amber-400" />
+                        <span>
+                            {isDe ? activeQ.titleDe : activeQ.titleEn} ·{" "}
+                            {activeQ.overdueForfeited
+                                ? isDe
+                                    ? "Zeit abgelaufen (Uhr pausiert)"
+                                    : "Overdue (Clock paused)"
+                                : formatDurationMs(
+                                      Math.max(0, activeQ.deadlineAt - now),
+                                  )}
+                        </span>
+                    </div>
+                )}
+
+                {/* Hider Incoming Questions Card */}
+                {$role === "hider" && $pending.length > 0 && (
+                    <div className="pointer-events-auto w-full max-w-md space-y-2">
+                        {$pending.map((item) => {
+                            const verdict = isDe
+                                ? item.verdictDe
+                                : item.verdictEn;
+                            const details = isDe
+                                ? item.privateDetailsDe
+                                : item.privateDetailsEn;
+                            const deadlineLeft = item.deadlineAt
+                                ? Math.max(0, item.deadlineAt - now)
+                                : null;
+                            const canVeto =
+                                $cardMode === "physical" || Boolean(vetoCard);
+                            const canRandomize =
+                                $cardMode === "physical" ||
+                                Boolean(randomizeCard);
+                            return (
+                                <div
+                                    key={item.requestId}
+                                    className="rounded-xl border border-amber-500/70 bg-slate-900/95 p-3 text-white shadow-xl backdrop-blur space-y-2"
+                                >
+                                    <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+                                        <span>
+                                            {fmt(t.askedBy, {
+                                                name: item.askedBy,
+                                            })}
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                            {deadlineLeft !== null && (
+                                                <Badge
+                                                    variant={
+                                                        deadlineLeft === 0
+                                                            ? "destructive"
+                                                            : "outline"
+                                                    }
+                                                    className="font-mono text-[10px]"
+                                                >
+                                                    {formatDurationMs(
+                                                        deadlineLeft,
+                                                    )}
+                                                </Badge>
+                                            )}
+                                            <Badge
+                                                variant="secondary"
+                                                className="text-[11px]"
+                                            >
+                                                {item.isPhoto
+                                                    ? isDe
+                                                        ? item.titleDe
+                                                        : item.titleEn
+                                                    : describeQuestionShort(
+                                                          item.question,
+                                                          isDe,
+                                                      )}
+                                            </Badge>
+                                        </div>
+                                    </div>
+
+                                    {item.isPhoto ? (
+                                        <div className="space-y-2">
+                                            <div className="text-sm font-semibold text-purple-300">
+                                                📷{" "}
+                                                {isDe
+                                                    ? item.titleDe
+                                                    : item.titleEn}
+                                            </div>
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700">
+                                                    <Camera className="h-3.5 w-3.5" />
+                                                    {isDe
+                                                        ? "Foto wählen / aufnehmen"
+                                                        : "Take / Upload Photo"}
+                                                    <input
+                                                        type="file"
+                                                        accept="image/*"
+                                                        capture="environment"
+                                                        className="hidden"
+                                                        onChange={(e) =>
+                                                            void handlePhotoUpload(
+                                                                item.requestId,
+                                                                e.target
+                                                                    .files?.[0],
+                                                            )
+                                                        }
+                                                    />
+                                                </label>
+                                                <Button
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    className="h-8 text-xs"
+                                                    onClick={() =>
+                                                        void answerPhotoQuestion(
+                                                            item.requestId,
+                                                            {
+                                                                sentViaWhatsApp:
+                                                                    true,
+                                                            },
+                                                        )
+                                                    }
+                                                >
+                                                    WhatsApp
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-8 text-xs"
+                                                    onClick={() =>
+                                                        void answerPhotoQuestion(
+                                                            item.requestId,
+                                                            {
+                                                                cannotAnswer:
+                                                                    true,
+                                                            },
+                                                        )
+                                                    }
+                                                >
+                                                    {isDe
+                                                        ? "Nicht möglich"
+                                                        : "Cannot Answer"}
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <div className="text-sm font-semibold text-emerald-400">
+                                                {t.autoVerdictLabel} {verdict}
+                                            </div>
+                                            {details && (
+                                                <div className="text-xs text-slate-400">
+                                                    {details}
+                                                </div>
+                                            )}
+                                            <Button
+                                                size="sm"
+                                                className="w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                                                onClick={() =>
+                                                    void sendHiderAnswer(
+                                                        item.requestId,
+                                                    )
+                                                }
+                                            >
+                                                <Send className="h-3.5 w-3.5" />
+                                                {t.sendAnswer}
+                                            </Button>
+                                        </>
+                                    )}
+
+                                    <div className="flex items-center gap-1.5 pt-0.5">
+                                        {canVeto && (
+                                            <Button
+                                                size="sm"
+                                                variant="destructive"
+                                                className="h-7 flex-1 gap-1 text-xs"
+                                                onClick={async () => {
+                                                    if (
+                                                        $cardMode ===
+                                                            "digital" &&
+                                                        vetoCard
+                                                    ) {
+                                                        playPowerupCard(
+                                                            vetoCard.instanceId,
+                                                        );
+                                                    }
+                                                    await vetoActiveQuestion(
+                                                        item.requestId,
+                                                    );
+                                                }}
+                                            >
+                                                <ShieldBan className="h-3 w-3" />
+                                                Veto
+                                            </Button>
+                                        )}
+                                        {canRandomize && (
+                                            <Button
+                                                size="sm"
+                                                variant="secondary"
+                                                className="h-7 flex-1 gap-1 text-xs"
+                                                onClick={async () => {
+                                                    const ok =
+                                                        await randomizeActiveQuestion(
+                                                            item.requestId,
+                                                        );
+                                                    if (
+                                                        ok &&
+                                                        $cardMode ===
+                                                            "digital" &&
+                                                        randomizeCard
+                                                    ) {
+                                                        playPowerupCard(
+                                                            randomizeCard.instanceId,
+                                                        );
+                                                    }
+                                                }}
+                                            >
+                                                <Shuffle className="h-3 w-3" />
+                                                Randomize
+                                            </Button>
+                                        )}
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            className="h-7 px-2"
+                                            onClick={() =>
+                                                dismissIncomingQuestion(
+                                                    item.requestId,
+                                                )
+                                            }
+                                        >
+                                            <X className="h-3.5 w-3.5" />
+                                        </Button>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+
+                {/* Radius Quick Chip Popover */}
+                {radiusPopoverOpen && $role !== "hider" && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/95 p-2 text-white shadow-xl backdrop-blur">
+                        {quickRadarOptions.map((km) => (
+                            <Button
+                                key={km}
+                                size="sm"
+                                variant="secondary"
+                                className="h-8 px-2.5 text-xs font-semibold"
+                                onClick={() => void handleQuickRadar(km)}
+                            >
+                                {km < 1 ? `${km * 1000} m` : `${km} km`}
+                            </Button>
+                        ))}
+                        <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 px-2"
+                            onClick={() => setRadiusPopoverOpen(false)}
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </Button>
+                    </div>
+                )}
+
+                {/* Thermometer 2-step Bar */}
+                {$thermoStart && $role !== "hider" && (
+                    <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-orange-500/70 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg">
+                        <span>{t.thermoPickEnd}</span>
+                        <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-1.5"
+                            onClick={() => quickThermoStart.set(null)}
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </Button>
+                    </div>
+                )}
+
+                {/* Hider Anchor Transit Station Picker Popover */}
+                {stationPickerOpen && $role === "hider" && (
+                    <div className="pointer-events-auto w-full max-w-sm rounded-xl border border-slate-700 bg-slate-900/95 p-3 text-white shadow-xl backdrop-blur space-y-2">
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                            <span className="flex items-center gap-1.5">
+                                <TrainFront className="h-4 w-4 text-amber-400" />
+                                {isDe
+                                    ? "Anchor-Station (Zentrum der Hiding Zone)"
+                                    : "Anchor Station (Hiding Zone Center)"}
+                            </span>
+                            <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-1.5"
+                                onClick={() => setStationPickerOpen(false)}
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </Button>
+                        </div>
+
+                        <div className="flex gap-1.5">
+                            <div className="relative flex-1">
+                                <Search className="h-3.5 w-3.5 absolute left-2 top-2.5 text-slate-400" />
+                                <Input
+                                    value={stationQuery}
+                                    onChange={(e) =>
+                                        setStationQuery(e.target.value)
+                                    }
+                                    placeholder={
+                                        isDe
+                                            ? "Station suchen (z.B. Karlsplatz, Hbf)..."
+                                            : "Search station..."
+                                    }
+                                    className="h-8 pl-7 text-xs bg-slate-800 border-slate-700"
+                                />
+                            </div>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                className="h-8 text-xs shrink-0"
+                                onClick={async () => {
+                                    const coords =
+                                        $hider !== false
+                                            ? {
+                                                  lat: $hider.latitude,
+                                                  lng: $hider.longitude,
+                                              }
+                                            : getQueryCoords();
+                                    if (!coords) return;
+                                    const m =
+                                        await autoSelectNearestAnchorStation(
+                                            coords.lat,
+                                            coords.lng,
+                                            50,
+                                        );
+                                    if (m) {
+                                        toast.success(
+                                            `${m.station.name} (${Math.round(m.distanceKm * 1000)} m)`,
+                                        );
+                                        setStationPickerOpen(false);
+                                    }
+                                }}
+                            >
+                                {isDe ? "Nächste" : "Nearest"}
+                            </Button>
+                        </div>
+
+                        <div className="max-h-44 overflow-y-auto space-y-1">
+                            {stationResults.map((st) => {
+                                const selected = $anchorStation?.id === st.id;
+                                return (
+                                    <button
+                                        key={st.id}
+                                        type="button"
+                                        onClick={() => {
+                                            hiderAnchorStation.set(st);
+                                            setStationPickerOpen(false);
+                                            toast.success(
+                                                isDe
+                                                    ? `Anchor-Station: ${st.name}`
+                                                    : `Anchor station: ${st.name}`,
+                                            );
+                                        }}
+                                        className={`w-full flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                                            selected
+                                                ? "border-amber-400 bg-amber-950/50"
+                                                : "border-slate-800 bg-slate-800/60 hover:bg-slate-800"
+                                        }`}
+                                    >
+                                        <span className="font-medium truncate">
+                                            {st.name}
+                                        </span>
+                                        <span className="flex items-center gap-1 shrink-0 ml-2">
+                                            {st.lines.length > 0 ? (
+                                                st.lines.map((ln) => (
+                                                    <Badge
+                                                        key={ln}
+                                                        variant="secondary"
+                                                        className="text-[10px] px-1 py-0"
+                                                    >
+                                                        {ln}
+                                                    </Badge>
+                                                ))
+                                            ) : (
+                                                <Badge
+                                                    variant="outline"
+                                                    className="text-[10px] px-1 py-0"
+                                                >
+                                                    {st.operator}
+                                                </Badge>
+                                            )}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
+                {/* Out-of-Zone Warning for Hider */}
+                {$role === "hider" && hiderOutsideZone && $anchorStation && (
+                    <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-rose-500 bg-rose-950/90 px-3 py-1 text-xs text-rose-200 shadow-lg">
+                        <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+                        <span>
+                            {isDe
+                                ? `Achtung: ${hiderDistanceFromAnchorMeters} m von ${$anchorStation.name} (Limit: ${sizeCfg.hidingZoneRadiusMeters} m)!`
+                                : `Warning: ${hiderDistanceFromAnchorMeters} m from ${$anchorStation.name} (limit ${sizeCfg.hidingZoneRadiusMeters} m)!`}
+                        </span>
+                    </div>
+                )}
+
+                {/* Clean Bottom Bar */}
+                {$role === "hider" ? (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
+                        <Button
+                            size="sm"
+                            className="relative h-8 gap-1 bg-emerald-600 px-2.5 text-xs font-semibold hover:bg-emerald-700"
+                            onClick={() => hiderDeckModalOpen.set(true)}
+                        >
+                            <Layers className="h-3.5 w-3.5" />
+                            <span>
+                                Deck ({$deckState.hand.length}/
+                                {$deckState.maxHandSize})
+                            </span>
+                            {hasPendingDraws && (
+                                <span className="ml-0.5 h-2 w-2 rounded-full bg-amber-300 animate-pulse" />
+                            )}
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant={
+                                $anchorStation ? "secondary" : "outline"
+                            }
+                            className={`h-8 gap-1 px-2 text-xs ${
+                                $anchorStation
+                                    ? "border-amber-500/70 text-amber-300"
+                                    : ""
+                            }`}
+                            onClick={() =>
+                                setStationPickerOpen(!stationPickerOpen)
+                            }
+                            title={
+                                isDe
+                                    ? "Hiding-Zone Transit-Station wählen"
+                                    : "Select Hiding Zone Transit Station"
+                            }
+                        >
+                            <TrainFront className="h-3.5 w-3.5" />
+                            <span className="max-w-[110px] truncate">
+                                {$anchorStation
+                                    ? $anchorStation.name
+                                    : isDe
+                                      ? "Station"
+                                      : "Station"}
+                            </span>
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant={$hider !== false ? "secondary" : "default"}
+                            className="h-8 gap-1 px-2.5 text-xs"
+                            onClick={handleLockHiderGps}
+                            title={
+                                $hider !== false
+                                    ? fmt(t.hiderLockedAt, {
+                                          place: hiderDistrictBadge || "...",
+                                      })
+                                    : t.hiderUnlocked
+                            }
+                        >
+                            {$hider !== false ? (
+                                <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                                <Unlock className="h-3.5 w-3.5 text-amber-400" />
+                            )}
+                            <span>
+                                {$hider !== false
+                                    ? hiderDistrictBadge || "Locked"
+                                    : t.lockSpotGps}
+                            </span>
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant={$pickingHider ? "default" : "secondary"}
+                            className="h-8 gap-1 px-2 text-xs"
+                            onClick={() => {
+                                const next = !$pickingHider;
+                                pickingHiderSpot.set(next);
+                                if (next) toast.info(t.pickHiderHint);
+                            }}
+                            title={t.lockSpotMap}
+                        >
+                            <MapPin className="h-3.5 w-3.5" />
+                        </Button>
+                        <button
+                            type="button"
+                            onClick={() => autoReplyInRoom.set(!$autoReply)}
+                            className={`h-8 rounded-lg px-2 text-xs font-medium transition ${
+                                $autoReply
+                                    ? "bg-blue-600 text-white"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
+                        >
+                            Auto: {$autoReply ? "ON" : "OFF"}
+                        </button>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1 px-2 text-xs"
+                            onClick={() => rulesDiceModalOpen.set(true)}
+                            title={isDe ? "Regeln & Würfel" : "Rules & Dice"}
+                        >
+                            <Dices className="h-3.5 w-3.5" />
+                        </Button>
+                    </div>
+                ) : (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
+                        {gpsDistrictBadge && (
+                            <Badge
+                                variant="secondary"
+                                className="gap-1 bg-sky-900/80 text-sky-100 hidden sm:inline-flex"
+                            >
+                                <MapPin className="h-3 w-3" />
+                                {gpsDistrictBadge}
+                            </Badge>
+                        )}
+                        <Button
+                            size="sm"
+                            className="h-8 gap-1 bg-blue-600 px-2.5 text-xs font-semibold hover:bg-blue-700"
+                            onClick={() => investigationModalOpen.set(true)}
+                        >
+                            <BookOpen className="h-3.5 w-3.5" />
+                            <span>{isDe ? "Fragen (80)" : "Book (80)"}</span>
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1 px-2.5 text-xs font-medium"
+                            onClick={() => void handleQuickDistrict()}
+                        >
+                            <MapPin className="h-3.5 w-3.5" />
+                            {$preset === "austria"
+                                ? t.quickState
+                                : t.quickDistrict}
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant={radiusPopoverOpen ? "default" : "secondary"}
+                            className="h-8 gap-1 px-2.5 text-xs font-medium"
+                            onClick={() =>
+                                setRadiusPopoverOpen(!radiusPopoverOpen)
+                            }
+                        >
+                            <Crosshair className="h-3.5 w-3.5" />
+                            <span>Radar</span>
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1 px-2.5 text-xs font-medium"
+                            onClick={() => rulesDiceModalOpen.set(true)}
+                        >
+                            <Dices className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">
+                                {isDe ? "Regeln" : "Rules"}
+                            </span>
+                        </Button>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};

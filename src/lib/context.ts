@@ -3,6 +3,12 @@ import type { FeatureCollection, MultiPolygon, Polygon } from "geojson";
 import type { Map } from "leaflet";
 import { atom, computed, onSet } from "nanostores";
 
+import {
+    AUSTRIA_PRESETS,
+    type HiderAnchorStation,
+    type RegionPresetKey,
+    VIENNA_LOCATION,
+} from "@/lib/austria-data";
 import type {
     AdditionalMapGeoLocations,
     CustomStation,
@@ -21,25 +27,7 @@ import {
 
 export const mapGeoLocation = persistentAtom<OpenStreetMap>(
     "mapGeoLocation",
-    {
-        type: "Feature",
-        properties: {
-            osm_type: "R",
-            osm_id: 175905,
-            osm_key: "place",
-            osm_value: "city",
-            type: "city",
-            name: "New York",
-            state: "New York",
-            country: "United States",
-            countrycode: "US",
-            extent: [40.91763, -74.258843, 40.476578, -73.700233],
-        },
-        geometry: {
-            type: "Point",
-            coordinates: [40.7127281, -74.0060152],
-        },
-    },
+    VIENNA_LOCATION,
     {
         encode: JSON.stringify,
         decode: JSON.parse,
@@ -88,7 +76,7 @@ export const questionModified = (..._: any[]) => {
 
 export const leafletMapContext = atom<Map | null>(null);
 
-export const defaultUnit = persistentAtom<Units>("defaultUnit", "miles");
+export const defaultUnit = persistentAtom<Units>("defaultUnit", "kilometers");
 export const hiderMode = persistentAtom<
     | false
     | {
@@ -110,7 +98,7 @@ export const displayHidingZones = persistentAtom<boolean>(
 );
 export const displayHidingZonesOptions = persistentAtom<string[]>(
     "displayHidingZonesOptions",
-    ["[railway=station]"],
+    ["[railway=station]", "[station=subway]"],
     {
         encode: JSON.stringify,
         decode: JSON.parse,
@@ -176,7 +164,7 @@ export const hidingRadius = persistentAtom<number>("hidingRadius", 0.5, {
 });
 export const hidingRadiusUnits = persistentAtom<Units>(
     "hidingRadiusUnits",
-    "miles",
+    "kilometers",
     {
         encode: JSON.stringify,
         decode: JSON.parse,
@@ -339,7 +327,13 @@ export const autoZoom = persistentAtom<boolean>("autoZoom", true, {
 export const isLoading = atom<boolean>(false);
 
 export const baseTileLayer = persistentAtom<
-    "voyager" | "light" | "dark" | "transport" | "neighbourhood" | "osmcarto"
+    | "voyager"
+    | "basemap_at"
+    | "light"
+    | "dark"
+    | "transport"
+    | "neighbourhood"
+    | "osmcarto"
 >("baseTileLayer", "voyager");
 export const thunderforestApiKey = persistentAtom<string>(
     "thunderforestApiKey",
@@ -372,11 +366,133 @@ export const alwaysUsePastebin = persistentAtom<boolean>(
     },
 );
 
-export const showTutorial = persistentAtom<boolean>("showTutorials", true, {
+export const showTutorial = persistentAtom<boolean>("showTutorials", false, {
     encode: JSON.stringify,
     decode: JSON.parse,
 });
 export const tutorialStep = atom<number>(0);
+
+export const gamePreset = persistentAtom<RegionPresetKey | "custom">(
+    "jetlag_at_preset",
+    "vienna",
+);
+export const showDistrictOverlay = persistentAtom<boolean>(
+    "jetlag_at_districtOverlay",
+    true,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const showTransitOverlay = persistentAtom<boolean>(
+    "jetlag_at_transitOverlay",
+    true,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const hiderAnchorStation = persistentAtom<HiderAnchorStation | null>(
+    "jetlag_at_hiderAnchorStation",
+    null,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const quickStartDismissed = persistentAtom<boolean>(
+    "jetlag_at_quickStartDismissed",
+    false,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const playerRole = persistentAtom<"seeker" | "hider" | "solo">(
+    "jetlag_at_role",
+    "seeker",
+);
+export const autoReplyInRoom = persistentAtom<boolean>(
+    "jetlag_at_autoReply",
+    false,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const shareSeekerGps = persistentAtom<boolean>(
+    "jetlag_at_shareGps",
+    true,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const playerNickname = persistentAtom<string>(
+    "jetlag_at_nickname",
+    "",
+);
+
+export interface GpsPoint {
+    latitude: number;
+    longitude: number;
+    accuracy?: number;
+    updatedAt: number;
+}
+
+export interface PeerSeekerLocation extends GpsPoint {
+    name: string;
+}
+
+import type { QuestionCategory } from "@/lib/rules";
+
+export interface PendingIncomingQuestion {
+    requestId: string;
+    askedBy: string;
+    receivedAt: number;
+    catalogId?: string;
+    category?: QuestionCategory;
+    titleDe?: string;
+    titleEn?: string;
+    askCount?: number;
+    isPhoto?: boolean;
+    deadlineAt?: number;
+    question?: Question;
+    answeredQuestion?: Question;
+    verdictDe: string;
+    verdictEn: string;
+    booleanResult?: boolean;
+    privateDetailsDe?: string;
+    privateDetailsEn?: string;
+}
+
+export const myGpsLocation = atom<GpsPoint | null>(null);
+export const gpsTrackingEnabled = atom<boolean>(false);
+export const peerSeekerLocations = atom<Record<string, PeerSeekerLocation>>(
+    {},
+);
+export const pendingIncomingQuestions = atom<PendingIncomingQuestion[]>([]);
+export const pickingHiderSpot = atom<boolean>(false);
+export const quickThermoStart = atom<{ lat: number; lng: number } | null>(null);
+export const liveRoomModalOpen = atom<boolean>(false);
+export const investigationModalOpen = atom<boolean>(false);
+export const hiderDeckModalOpen = atom<boolean>(false);
+export const gameControlModalOpen = atom<boolean>(false);
+export const rulesDiceModalOpen = atom<boolean>(false);
+
+export function applyRegionPreset(presetKey: RegionPresetKey) {
+    const cfg = AUSTRIA_PRESETS[presetKey];
+    gamePreset.set(presetKey);
+    polyGeoJSON.set(null);
+    mapGeoJSON.set(null);
+    additionalMapGeoLocations.set([]);
+    mapGeoLocation.set(cfg.location);
+    defaultUnit.set(cfg.defaultUnit);
+    hidingRadius.set(cfg.hidingRadius);
+    hidingRadiusUnits.set(cfg.hidingRadiusUnits);
+    displayHidingZonesOptions.set([...cfg.stationOptions]);
+    showDistrictOverlay.set(true);
+}
 
 export const customInitPreference = persistentAtom<"ask" | "blank" | "prefill">(
     "customInitPreference",

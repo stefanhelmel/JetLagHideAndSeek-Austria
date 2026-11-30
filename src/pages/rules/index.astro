@@ -1,0 +1,294 @@
+---
+import DocsLayout from "@/layouts/DocsLayout.astro";
+import { GAME_SIZE_CONFIG, QUESTION_CATEGORIES } from "@/lib/rules";
+
+const rawBase = import.meta.env.BASE_URL || "/";
+const base = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+
+const toc = [
+    { id: "sec1", label: "Section 1: Quickstart Guide" },
+    { id: "sec2", label: "Section 2: Setting Up Map & AT Divisions" },
+    { id: "sec3", label: "Section 3: Seeking & 6 Categories" },
+    { id: "sec4", label: "Section 4: Hiding, Zones & Deck" },
+    { id: "sec5", label: "Section 5: General Tips" },
+    { id: "sec6", label: "Section 6: Experimental Modes" },
+    { id: "legal", label: "Legal Disclaimer" },
+];
+---
+
+<DocsLayout
+    title="Official Metric Edition Rulebook"
+    description="Complete Jet Lag: The Game — Hide + Seek Official Metric Edition Rulebook with Austria & Vienna mapping."
+    activeNav="rules"
+    toc={toc}
+>
+    <section class="rounded-2xl border border-blue-700/40 bg-gradient-to-br from-slate-900 to-blue-950/30 p-6 space-y-2">
+        <div class="inline-block rounded-full bg-blue-500/20 px-3 py-1 text-xs font-semibold text-blue-300">
+            Jet Lag: The Game — Hide + Seek · Official Rulebook (Metric Edition)
+        </div>
+        <h1 class="text-2xl sm:text-3xl font-bold text-white">
+            Official Rulebook — Metric Edition
+        </h1>
+        <p class="text-slate-300">
+            Vollständige digitale Referenz der offiziellen <b>Metrischen Edition</b>
+            (500 m / 1 km Hiding Zone, 3 m Pfad-Regel, 2 m Fangdistanz, 2 m × 2 m
+            Foto-Regel, metrische Thermometer &amp; Tentakel). Direkt verknüpft mit{" "}
+            <a href={`${base}rules/questions`} class="text-sky-400 underline">
+                allen 80 Fragen
+            </a>{" "}
+            und{" "}
+            <a href={`${base}rules/curses`} class="text-rose-400 underline">
+                allen 24 Flüchen &amp; 100 Karten
+            </a>
+            .
+        </p>
+    </section>
+
+    <section id="sec1" class="space-y-4">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            Section 1: Quickstart Guide
+        </h2>
+
+        <div class="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
+            <h3 class="font-bold text-white">Overview (5 Basic Steps)</h3>
+            <ol class="list-decimal pl-5 space-y-1 text-slate-300">
+                <li>One player/team uses public transit to get to a hiding spot.</li>
+                <li>The remaining players work together as Seekers, asking questions from 6 categories.</li>
+                <li>Each time the Hider answers a question, they draw and keep cards from the Hider Deck.</li>
+                <li>Once Seekers enter the hiding zone, the Endgame starts; when found within 2 meters and spotted, another player hides.</li>
+                <li>At the end, the player with the longest single run (Hiding Time + Time Bonuses in hand) wins.</li>
+            </ol>
+        </div>
+
+        <h3 class="font-bold text-white pt-1">Choosing Game Size &amp; Round Rules</h3>
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-900 text-slate-300 uppercase">
+                    <tr>
+                        <th class="px-3 py-2">Size</th>
+                        <th class="px-3 py-2">Hiding Period</th>
+                        <th class="px-3 py-2">Hiding Zone</th>
+                        <th class="px-3 py-2">Photo Limit</th>
+                        <th class="px-3 py-2">Move</th>
+                        <th class="px-3 py-2">Scale &amp; Stations</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800 bg-slate-950">
+                    {Object.values(GAME_SIZE_CONFIG).map((c) => (
+                        <tr>
+                            <td class="px-3 py-2 font-bold text-white">{c.labelEn}</td>
+                            <td class="px-3 py-2">{c.hidingPeriodMin} min</td>
+                            <td class="px-3 py-2">{c.hidingZoneRadiusMeters} m</td>
+                            <td class="px-3 py-2">{c.photoTimeLimitMin} min</td>
+                            <td class="px-3 py-2">{c.moveMinutes} min</td>
+                            <td class="px-3 py-2 text-slate-400">{c.stationsHintEn}</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="grid gap-3 sm:grid-cols-2 text-slate-300">
+            <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1.5">
+                <h4 class="font-semibold text-emerald-300">Asking Questions &amp; Costs</h4>
+                <p>
+                    Only one question may be active at a time. Standard limit:{" "}
+                    <b>5 minutes</b> (Photo: <b>10 min</b> in S/M, <b>20 min</b> in L). If the
+                    Hider fails to respond within the window, the hiding clock pauses and
+                    the Hider forfeits cards for that question.
+                </p>
+                <p>
+                    <b>Re-asking:</b> Asking the same question an <i>n</i>-th time costs
+                    <i>n</i>× separate draw-and-keep batches (e.g. 2nd time Matching =
+                    Draw 3 Keep 1, then Draw 3 Keep 1 again — not Draw 6 Keep 2).
+                </p>
+                <p class="text-rose-300">
+                    <b>Prohibited Research:</b> Google Street View is strictly banned.
+                    All other research is permitted.
+                </p>
+            </div>
+            <div class="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-1.5">
+                <h4 class="font-semibold text-amber-300">Endgame &amp; Catching</h4>
+                <p>
+                    <b>Endgame triggers</b> as soon as Seekers enter the Hider's 500 m / 1 km
+                    hiding zone <b>AND</b> step off transit. The Hider must immediately
+                    stay put in a publicly accessible final spot until found.
+                </p>
+                <p>
+                    During Endgame, station-locked Photos that are impossible return{" "}
+                    <i>"I cannot answer the question"</i> (still draws 1 card).
+                </p>
+                <p>
+                    <b>Caught:</b> Seekers must be within <b>2 meters</b> AND have
+                    visually spotted/identified the Hider. After capture, the next Hider
+                    gets up to <b>10 minutes</b> planning time from that spot.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <section id="sec2" class="space-y-4">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            Section 2: Setting Up Your Map &amp; Austria Admin Divisions
+        </h2>
+        <p class="text-slate-300">
+            All players must agree on the exact transit network(s), map borders, any
+            rest periods (minimum 10 hours recommended on multi-day Large games, freezing
+            positions on resume), and unsafe excluded zones before Round 1 starts.
+        </p>
+
+        <div class="rounded-xl border border-indigo-700/50 bg-indigo-950/20 p-4 space-y-2">
+            <h3 class="font-bold text-indigo-300">
+                Offizielle Zuordnung: Verwaltungsebenen in Österreich &amp; Wien
+            </h3>
+            <ul class="list-disc pl-5 space-y-1 text-slate-300">
+                <li>
+                    <b>1st Administrative Division (OSM Level 4):</b> Bundesländer
+                    (Wien, Niederösterreich, Burgenland, Steiermark, Kärnten,
+                    Oberösterreich, Salzburg, Tirol, Vorarlberg)
+                </li>
+                <li>
+                    <b>2nd Administrative Division (OSM Level 6):</b> Politische Bezirke
+                    &amp; Statutarstädte (117 in Österreich; Wien gilt hier als eine
+                    Statutarstadt)
+                </li>
+                <li>
+                    <b>3rd Administrative Division (OSM Level 8):</b> Gemeinden /
+                    Ortsgemeinden (z. B. Baden, Mödling, Klosterneuburg, Krems)
+                </li>
+                <li>
+                    <b>4th Administrative Division (OSM Level 9 — Wien):</b> Alle{" "}
+                    <b>23 Wiener Gemeindebezirke</b> (1. Innere Stadt bis 23. Liesing,
+                    offline direkt aus Stadt Wien OGD geladen).
+                </li>
+            </ul>
+        </div>
+    </section>
+
+    <section id="sec3" class="space-y-4">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            Section 3: Seeking &amp; Question Categories
+        </h2>
+        <p class="text-slate-300">
+            Both sides must use the same mapping app (Google Maps or Apple Maps; if
+            Google Maps has categorization errors, <b>5+ Google Reviews = legitimate</b>,
+            &lt;5 = illegitimate unless players agree otherwise). Seekers must clarify
+            any ambiguity before asking. Null answers (e.g. feature doesn't exist
+            inside map borders) still draw cards.
+        </p>
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-900 text-slate-300 uppercase">
+                    <tr>
+                        <th class="px-3 py-2">Kategorie</th>
+                        <th class="px-3 py-2">Kosten (Draw / Keep)</th>
+                        <th class="px-3 py-2">Zeitlimit (S/M · L)</th>
+                        <th class="px-3 py-2">Verfügbar ab</th>
+                        <th class="px-3 py-2">Format</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800 bg-slate-950">
+                    {Object.values(QUESTION_CATEGORIES).map((c) => (
+                        <tr>
+                            <td class="px-3 py-2 font-bold text-white">{c.labelDe} / {c.labelEn}</td>
+                            <td class="px-3 py-2">Draw {c.draw}, Keep {c.keep}</td>
+                            <td class="px-3 py-2">{c.timeLimitMinSmallMed}m · {c.timeLimitMinLarge}m</td>
+                            <td class="px-3 py-2 uppercase">{c.minSize}</td>
+                            <td class="px-3 py-2 text-slate-400">{c.formatEn}</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+        <p class="text-xs text-slate-400">
+            Key Metric specifics: <b>High-Speed Train Line</b> = EU 200+ km/h upgraded
+            / 250+ km/h built; <b>Coastline</b> = ocean, great lake, or waterway ≥ 2 km
+            across; <b>Photo Place of Worship / Train Platform</b> = 2 m × 2 m section
+            with 3 distinct elements; <b>Park Photo</b> = stand ≥ 2 m from obstructions;
+            <b>Tentacles</b> = 2 km (M) and 25 km (L), locked in S.
+        </p>
+        <div>
+            <a
+                href={`${base}rules/questions`}
+                class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+            >
+                Alle 80 Fragen im Detail ansehen →
+            </a>
+        </div>
+    </section>
+
+    <section id="sec4" class="space-y-4">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            Section 4: Hiding Zones, Spots &amp; Hider Deck
+        </h2>
+        <div class="space-y-2 text-slate-300">
+            <p>
+                <b>Hiding Zone:</b> Centered on your chosen transit station (<i>Anchor
+                Station</i>): <b>500 m</b> radius in Small/Medium games, <b>1 km</b> radius
+                in Large games. You may roam freely inside this circle until Endgame begins.
+            </p>
+            <p>
+                <b>Final Hiding Spot:</b> Must be <b>publicly accessible during all game
+                hours</b> (no private homes, bathroom stalls, or businesses likely to ask you
+                to leave) AND within <b>3 meters of a marked path or road</b> shown in your
+                mapping app for walking directions.
+            </p>
+            <p>
+                <b>Hider Deck (100 Cards Default):</b> 55 Time Bonuses (scale S / M / L),
+                21 Powerups (4× Randomize, 4× Veto, 2× Duplicate, 1× Move [10/20/60m],
+                4× Discard 1 Draw 2, 4× Discard 2 Draw 3, 2× Draw 1 Expand +1), and
+                24 unique Curses. Base hand limit is <b>6 cards</b>. Max{" "}
+                <b>1 active blocking curse</b> (preventing questions or transit) at any time.
+            </p>
+        </div>
+        <div>
+            <a
+                href={`${base}rules/curses`}
+                class="inline-flex items-center rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+            >
+                Alle 24 Flüche &amp; exakte 100-Karten-Verteilung →
+            </a>
+        </div>
+    </section>
+
+    <section id="sec5" class="space-y-2">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            Section 5: General Tips
+        </h2>
+        <ul class="list-disc pl-5 space-y-1 text-slate-300">
+            <li>Pack food, water, weather-appropriate clothing, and a power bank.</li>
+            <li>Verify restrooms and (on multi-day games) hotels within your hiding zone.</li>
+            <li>Pausing is always allowed for safety/comfort; resume from exact locations.</li>
+            <li>Share live safety location with a non-playing third party when playing Large games.</li>
+        </ul>
+    </section>
+
+    <section id="sec6" class="space-y-3">
+        <h2 class="text-xl font-bold text-white border-b border-slate-800 pb-2">
+            Section 6: Experimental Game Designs
+        </h2>
+        <ul class="list-disc pl-5 space-y-1.5 text-slate-300">
+            <li>
+                <b>Playing With Cars / On Foot:</b> Center hiding zones on a{" "}
+                <b>street terminus</b> (intersection or dead end) instead of a transit station.
+            </li>
+            <li>
+                <b>Two Teams of Seekers:</b> Compete for points per round or lowest
+                overall seeking time.
+            </li>
+            <li>
+                <b>Global Hide &amp; Seek:</b> 24h hiding period; Large values × 5.
+            </li>
+        </ul>
+    </section>
+
+    <section id="legal" class="space-y-2 rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs text-slate-400">
+        <h2 class="text-sm font-bold text-slate-200">Legal Disclaimer</h2>
+        <p>
+            Players must obey all laws, transit rules, and safety regulations at all
+            times while playing Jet Lag: The Game. This digital companion reproduces the
+            Official Metric Edition rules for personal gameplay reference.
+        </p>
+        <p>© 2024 Wendover Productions LLC. All rights reserved.</p>
+    </section>
+</DocsLayout>

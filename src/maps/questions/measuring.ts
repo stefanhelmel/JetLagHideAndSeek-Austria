@@ -5,6 +5,11 @@ import osmtogeojson from "osmtogeojson";
 import { toast } from "react-toastify";
 
 import {
+    isPointInAustriaBbox,
+    loadAustriaRailStations,
+    loadViennaUBahnStations,
+} from "@/lib/austria-data";
+import {
     hiderMode,
     mapGeoJSON,
     mapGeoLocation,
@@ -302,6 +307,8 @@ export const determineMeasuringBoundary = async (
         case "park":
         case "mcdonalds":
         case "seven11":
+        case "supermarket-at":
+        case "ubahn-station":
         case "rail-measure":
             return false;
     }
@@ -388,8 +395,30 @@ export const hiderifyMeasuring = async (question: MeasuringQuestion) => {
 
     if (question.type === "rail-measure") {
         const stations = trainStations.get();
+        let pointCollection =
+            stations.length > 0
+                ? turf.featureCollection(stations.map((x) => x.properties))
+                : null;
 
-        if (stations.length === 0) {
+        if (
+            !pointCollection &&
+            isPointInAustriaBbox(question.lat, question.lng) &&
+            isPointInAustriaBbox($hiderMode.latitude, $hiderMode.longitude)
+        ) {
+            const [railFc, ubahnFc] = await Promise.all([
+                loadAustriaRailStations().catch(() => null),
+                loadViennaUBahnStations().catch(() => null),
+            ]);
+            const combined = [
+                ...(railFc?.features ?? []),
+                ...(ubahnFc?.features ?? []),
+            ];
+            if (combined.length > 0) {
+                pointCollection = turf.featureCollection(combined as any);
+            }
+        }
+
+        if (!pointCollection || pointCollection.features.length === 0) {
             return question;
         }
 
@@ -397,39 +426,86 @@ export const hiderifyMeasuring = async (question: MeasuringQuestion) => {
 
         const nearestTrainStation = turf.nearestPoint(
             location,
-            turf.featureCollection(stations.map((x) => x.properties)),
+            pointCollection,
         );
 
         const distance = await arcDistance(location, nearestTrainStation);
 
         const hider = turf.point([$hiderMode.longitude, $hiderMode.latitude]);
 
-        const hiderNearest = turf.nearestPoint(
-            hider,
-            turf.featureCollection(stations.map((x) => x.properties)),
-        );
+        const hiderNearest = turf.nearestPoint(hider, pointCollection);
 
         const hiderDistance = await arcDistance(hider, hiderNearest);
 
         question.hiderCloser = hiderDistance < distance;
+        return question;
     }
 
-    if (question.type === "mcdonalds" || question.type === "seven11") {
+    if (question.type === "ubahn-station") {
+        if (
+            isPointInAustriaBbox(question.lat, question.lng) &&
+            isPointInAustriaBbox($hiderMode.latitude, $hiderMode.longitude)
+        ) {
+            const ubahnFc = await loadViennaUBahnStations().catch(() => null);
+            if (ubahnFc && ubahnFc.features.length > 0) {
+                const seeker = turf.point([question.lng, question.lat]);
+                const nearest = turf.nearestPoint(seeker, ubahnFc as any);
+                const distance = await arcDistance(
+                    seeker,
+                    nearest,
+                    "kilometers",
+                );
+
+                const hider = turf.point([
+                    $hiderMode.longitude,
+                    $hiderMode.latitude,
+                ]);
+                const hiderNearest = turf.nearestPoint(hider, ubahnFc as any);
+                const hiderDistance = await arcDistance(
+                    hider,
+                    hiderNearest,
+                    "kilometers",
+                );
+
+                question.hiderCloser = hiderDistance < distance;
+                return question;
+            }
+        }
+    }
+
+    if (
+        question.type === "mcdonalds" ||
+        question.type === "seven11" ||
+        question.type === "supermarket-at" ||
+        question.type === "ubahn-station"
+    ) {
+        const locationMap = {
+            mcdonalds: QuestionSpecificLocation.McDonalds,
+            seven11: QuestionSpecificLocation.Seven11,
+            "supermarket-at": QuestionSpecificLocation.SupermarketAT,
+            "ubahn-station": QuestionSpecificLocation.UBahn,
+        } as const;
         const points = await findPlacesSpecificInZone(
-            question.type === "mcdonalds"
-                ? QuestionSpecificLocation.McDonalds
-                : QuestionSpecificLocation.Seven11,
+            locationMap[question.type],
         );
+
+        if (points.features.length === 0) {
+            return question;
+        }
 
         const seeker = turf.point([question.lng, question.lat]);
         const nearest = turf.nearestPoint(seeker, points as any);
 
-        const distance = await arcDistance(seeker, nearest, "miles");
+        const distance = await arcDistance(seeker, nearest, "kilometers");
 
         const hider = turf.point([$hiderMode.longitude, $hiderMode.latitude]);
         const hiderNearest = turf.nearestPoint(hider, points as any);
 
-        const hiderDistance = await arcDistance(hider, hiderNearest, "miles");
+        const hiderDistance = await arcDistance(
+            hider,
+            hiderNearest,
+            "kilometers",
+        );
 
         question.hiderCloser = hiderDistance < distance;
         return question;

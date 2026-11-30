@@ -1,0 +1,120 @@
+---
+import "@/styles/globals.css";
+
+export interface TocItem {
+    id: string;
+    label: string;
+}
+
+export interface Props {
+    title: string;
+    description?: string;
+    activeNav: "manual" | "rules" | "questions" | "curses";
+    toc?: TocItem[];
+}
+
+const { title, description, activeNav, toc = [] } = Astro.props;
+const rawBase = import.meta.env.BASE_URL || "/";
+const base = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+
+const navLinks = [
+    { key: "manual", href: `${base}manual`, label: "📘 Handbuch / Manual" },
+    { key: "rules", href: `${base}rules`, label: "📖 Regelbuch / Rulebook" },
+    { key: "questions", href: `${base}rules/questions`, label: "❓ 80 Fragen / Questions" },
+    { key: "curses", href: `${base}rules/curses`, label: "☠️ 24 Flüche & 100 Karten" },
+] as const;
+---
+
+<!doctype html>
+<html lang="de" class="dark">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <link rel="icon" type="image/x-icon" href={`${base}favicon.ico`} />
+        <title>{title} — Jet Lag: Austria Edition</title>
+        {description && <meta name="description" content={description} />}
+    </head>
+    <body class="dark min-h-screen bg-slate-950 text-slate-100 antialiased">
+        <header class="sticky top-0 z-50 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
+            <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <div class="flex flex-wrap items-center gap-2">
+                    <a
+                        href={base}
+                        class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 transition"
+                    >
+                        ← Zur Karte / Map
+                    </a>
+                    <span class="text-sm font-bold text-slate-200 hidden sm:inline">
+                        Jet Lag: Hide &amp; Seek — Wien &amp; Österreich (Metrisch)
+                    </span>
+                </div>
+                <nav class="flex flex-wrap items-center gap-1.5 text-xs">
+                    {navLinks.map((item) => (
+                        <a
+                            href={item.href}
+                            class={`rounded-md px-2.5 py-1.5 font-medium transition ${
+                                activeNav === item.key
+                                    ? "bg-blue-600 text-white"
+                                    : "bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border border-slate-800"
+                            }`}
+                        >
+                            {item.label}
+                        </a>
+                    ))}
+                </nav>
+            </div>
+        </header>
+
+        <div class="mx-auto max-w-6xl px-4 py-6 lg:grid lg:grid-cols-[240px_1fr] lg:gap-8">
+            {toc.length > 0 && (
+                <aside class="mb-6 lg:mb-0">
+                    <details class="lg:hidden rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+                        <summary class="cursor-pointer text-xs font-semibold uppercase tracking-wider text-slate-300">
+                            Inhaltsverzeichnis / Contents ({toc.length})
+                        </summary>
+                        <ul class="mt-2 space-y-1.5 text-xs">
+                            {toc.map((item) => (
+                                <li>
+                                    <a
+                                        href={`#${item.id}`}
+                                        class="block rounded px-2 py-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                                    >
+                                        {item.label}
+                                    </a>
+                                </li>
+                            ))}
+                        </ul>
+                    </details>
+
+                    <div class="hidden lg:block sticky top-20 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                        <div class="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                            Inhalt / Contents
+                        </div>
+                        <ul class="space-y-1 text-xs">
+                            {toc.map((item) => (
+                                <li>
+                                    <a
+                                        href={`#${item.id}`}
+                                        class="block rounded px-2 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white transition"
+                                    >
+                                        {item.label}
+                                    </a>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </aside>
+            )}
+
+            <main class={toc.length === 0 ? "lg:col-span-2" : "min-w-0"}>
+                <article class="space-y-8 text-sm leading-relaxed text-slate-200">
+                    <slot />
+                </article>
+            </main>
+        </div>
+
+        <footer class="border-t border-slate-800/80 py-6 text-center text-xs text-slate-500">
+            Jet Lag: Hide &amp; Seek — Vienna &amp; Austria Metric Edition · Offline PWA Ready
+        </footer>
+    </body>
+</html>

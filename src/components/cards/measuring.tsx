@@ -23,6 +23,7 @@ import {
     questions,
     triggerLocalRefresh,
 } from "@/lib/context";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
     determineMeasuringBoundary,
@@ -55,6 +56,7 @@ export const MeasuringQuestionComponent = ({
     const $drawingQuestionKey = useStore(drawingQuestionKey);
     const $isLoading = useStore(isLoading);
     const $customInitPref = useStore(customInitPreference);
+    const { t } = useI18n();
     const [customDialogOpen, setCustomDialogOpen] = React.useState(false);
     const label = `Measuring
     ${
@@ -73,17 +75,7 @@ export const MeasuringQuestionComponent = ({
                     <SidebarMenuItem className={MENU_ITEM_CLASSNAME}>
                         <Select
                             trigger="OSM Zone"
-                            options={{
-                                2: "OSM Zone 2 (Country)",
-                                3: "OSM Zone 3 (region in Japan)",
-                                4: "OSM Zone 4 (prefecture in Japan)",
-                                5: "OSM Zone 5",
-                                6: "OSM Zone 6",
-                                7: "OSM Zone 7",
-                                8: "OSM Zone 8",
-                                9: "OSM Zone 9",
-                                10: "OSM Zone 10",
-                            }}
+                            options={t.zoneLabels}
                             value={(
                                 (data as any).cat?.adminLevel ?? 4
                             ).toString()}
@@ -129,6 +121,8 @@ export const MeasuringQuestionComponent = ({
             break;
         case "mcdonalds":
         case "seven11":
+        case "supermarket-at":
+        case "ubahn-station":
             questionSpecific = (
                 <span className="px-2 text-center text-orange-500">
                     This question will eliminate hiding zones that don&apos;t
