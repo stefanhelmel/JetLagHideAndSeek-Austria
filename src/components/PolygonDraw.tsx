@@ -479,7 +479,7 @@ export const PolygonDraw = () => {
                         fill={false}
                     />
                 ))}
-            {($drawingQuestionKey !== -1 || $polyGeoJSON !== null) && (
+            {$drawingQuestionKey !== -1 && (
                 <EditControl
                     position="bottomleft"
                     draw={{

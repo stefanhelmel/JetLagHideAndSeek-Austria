@@ -457,6 +457,36 @@ export const playerNickname = persistentAtom<string>(
     "",
 );
 export const myTeamId = persistentAtom<string>("jetlag_at_myTeamId", "");
+export const savedRoomCode = persistentAtom<string>(
+    "jetlag_at_savedRoomCode",
+    "",
+);
+
+export interface ManualSketch {
+    id: string;
+    kind: "line" | "zone";
+    points: [number, number][]; // [lat, lng]
+    color: string;
+}
+
+export const manualSketches = persistentAtom<ManualSketch[]>(
+    "jetlag_at_manualSketches",
+    [],
+    {
+        encode: JSON.stringify,
+        decode: (raw) => {
+            try {
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed : [];
+            } catch {
+                return [];
+            }
+        },
+    },
+);
+
+export const sketchToolMode = atom<"off" | "line" | "zone">("off");
+export const activeSketchPoints = atom<[number, number][]>([]);
 
 export interface GpsPoint {
     latitude: number;
@@ -491,6 +521,8 @@ export interface PendingIncomingQuestion {
     privateDetailsEn?: string;
     needsManualAnswer?: boolean;
     evalError?: boolean;
+    scheduledSendAt?: number;
+    scheduledOverrideBoolean?: boolean;
 }
 
 export const myGpsLocation = atom<GpsPoint | null>(null);
@@ -526,7 +558,7 @@ export function applyRegionPreset(presetKey: RegionPresetKey) {
  * Resets all elimination overlays, drawn polygons, and active map questions
  * cleanly while preserving the selected region preset and room connection.
  */
-export function resetMapState() {
+export function resetMapState(options?: { clearHiderSpot?: boolean }) {
     questions.set([]);
     polyGeoJSON.set(null);
     mapGeoJSON.set(null);
@@ -534,13 +566,23 @@ export function resetMapState() {
     questionFinishedMapData.set(null);
     quickThermoStart.set(null);
     drawingQuestionKey.set(-1);
+    manualSketches.set([]);
+    sketchToolMode.set("off");
+    activeSketchPoints.set([]);
+    pendingIncomingQuestions.set([]);
+    if (options?.clearHiderSpot) {
+        hiderMode.set(false);
+        hiderAnchorStation.set(null);
+        pickingHiderSpot.set(false);
+    }
     const map = leafletMapContext.get();
     if (map) {
         map.eachLayer((layer: any) => {
             if (
                 layer.eliminationGeoJSON ||
                 layer.questionKey ||
-                layer.questionKey === 0
+                layer.questionKey === 0 ||
+                layer.sketchLayer
             ) {
                 map.removeLayer(layer);
             }

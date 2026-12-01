@@ -41,14 +41,18 @@ import {
     myTeamId,
     playerNickname,
     playerRole,
+    resetMapState,
+    savedRoomCode,
     shareSeekerGps,
 } from "@/lib/context";
+import { resetDeckForNewRound } from "@/lib/deck";
 import {
     addTeam,
     gameSession,
     getCurrentHiderTeam,
     randomizeHiderOrder,
     removeTeam,
+    resetEntireGameSession,
     setCurrentHiderTeam,
     syncRoleFromTeamBinding,
     updateTeamName,
@@ -90,18 +94,25 @@ export const LiveRoomModal = () => {
         }
     }, [$nickname]);
 
-    // Auto-join via QR code / invite link AND open the Team & Role Lobby immediately!
+    // Auto-join via QR code / invite link OR silently reconnect after accidental page refresh!
     useEffect(() => {
         if (typeof window === "undefined") return;
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get("room");
         const roleParam = params.get("role");
         if (roomParam) {
+            const normalized = normalizeRoomCode(roomParam);
+            if (normalized && normalized !== savedRoomCode.get()) {
+                resetMapState({ clearHiderSpot: true });
+                resetDeckForNewRound();
+                resetEntireGameSession({ keepTeams: false, keepRounds: false });
+                myTeamId.set("");
+            }
             const explicitRole =
                 roleParam === "hider" || roleParam === "seeker"
                     ? roleParam
                     : undefined;
-            void liveRoom.join(roomParam, explicitRole, playerNickname.get());
+            void liveRoom.join(normalized, explicitRole, playerNickname.get());
             setJoinedViaLink(true);
             liveRoomModalOpen.set(true);
             params.delete("room");
@@ -110,6 +121,15 @@ export const LiveRoomModal = () => {
                 window.location.pathname +
                 (params.toString() ? `?${params.toString()}` : "");
             window.history.replaceState({}, "", cleanUrl);
+        } else if (savedRoomCode.get()) {
+            const prevCode = savedRoomCode.get();
+            void liveRoom.join(prevCode, undefined, playerNickname.get());
+            toast.info(
+                isDe
+                    ? `Wieder mit Raum ${prevCode} verbunden`
+                    : `Reconnected to room ${prevCode}`,
+                { autoClose: 2000 },
+            );
         }
     }, []);
 
@@ -128,13 +148,19 @@ export const LiveRoomModal = () => {
         const code = generateRoomCode();
         const trimmed = draftName.trim();
         if (trimmed) playerNickname.set(trimmed);
-        // Auto-assign room creator to Team 1 if they haven't picked a team yet
-        const teams = gameSession.get().teams;
-        if (!myTeamId.get() && teams.length > 0) {
-            myTeamId.set(teams[0].id);
-            syncRoleFromTeamBinding();
+        // Creating a new room always resets the entire game cleanly
+        resetMapState({ clearHiderSpot: true });
+        resetDeckForNewRound();
+        const fresh = resetEntireGameSession({
+            keepTeams: false,
+            keepRounds: false,
+        });
+        if (fresh.teams.length > 0) {
+            myTeamId.set(fresh.teams[0].id);
+            syncRoleFromTeamBinding(fresh);
         }
         await liveRoom.join(code, undefined, trimmed);
+        await broadcastGameSessionSync();
     };
 
     const handleJoin = async () => {
@@ -142,6 +168,12 @@ export const LiveRoomModal = () => {
         if (!normalized) return;
         const trimmed = draftName.trim();
         if (trimmed) playerNickname.set(trimmed);
+        if (normalized !== savedRoomCode.get()) {
+            resetMapState({ clearHiderSpot: true });
+            resetDeckForNewRound();
+            resetEntireGameSession({ keepTeams: false, keepRounds: false });
+            myTeamId.set("");
+        }
         await liveRoom.join(normalized, undefined, trimmed);
     };
 

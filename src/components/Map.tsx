@@ -20,6 +20,7 @@ import {
     loadViennaUBahnStations,
 } from "@/lib/austria-data";
 import {
+    activeSketchPoints,
     additionalMapGeoLocations,
     addQuestion,
     animateMapMovements,
@@ -34,6 +35,7 @@ import {
     hidingRadiusUnits,
     isLoading,
     leafletMapContext,
+    manualSketches,
     mapGeoJSON,
     mapGeoLocation,
     myGpsLocation,
@@ -50,6 +52,7 @@ import {
     showSBahnOverlay,
     showTramOverlay,
     showTransitOverlay,
+    sketchToolMode,
     thunderforestApiKey,
     triggerLocalRefresh,
 } from "@/lib/context";
@@ -65,8 +68,6 @@ import { hiderifyQuestion } from "@/maps";
 import { clearCache, determineMapBoundaries } from "@/maps/api";
 
 import { DraggableMarkers } from "./DraggableMarkers";
-import { LeafletFullScreenButton } from "./LeafletFullScreenButton";
-import { MapPrint } from "./MapPrint";
 import { PolygonDraw } from "./PolygonDraw";
 
 const getTileLayer = (tileLayer: string, thunderforestApiKey: string) => {
@@ -177,6 +178,9 @@ export const Map = ({ className }: { className?: string }) => {
     const $hiderAnchorStation = useStore(hiderAnchorStation);
     const $peerSeekerLocations = useStore(peerSeekerLocations);
     const $permanentOverlay = useStore(permanentOverlay);
+    const $manualSketches = useStore(manualSketches);
+    const $activeSketchPoints = useStore(activeSketchPoints);
+    const $sketchMode = useStore(sketchToolMode);
     const map = useStore(leafletMapContext);
 
     const followMeMarkerRef = useMemo(
@@ -298,6 +302,7 @@ export const Map = ({ className }: { className?: string }) => {
             <MapContainer
                 center={$mapGeoLocation.geometry.coordinates}
                 zoom={$gamePreset === "austria" ? 7 : 12}
+                zoomControl={false}
                 className={cn("w-[500px] h-[500px]", className)}
                 ref={leafletMapContext.set}
                 // @ts-expect-error Typing doesn't update from react-contextmenu
@@ -449,25 +454,8 @@ export const Map = ({ className }: { className?: string }) => {
             >
                 {getTileLayer($baseTileLayer, $thunderforestApiKey)}
                 <DraggableMarkers />
-                <div className="leaflet-top leaflet-right">
-                    <div className="leaflet-control flex-col flex gap-2">
-                        <LeafletFullScreenButton />
-                    </div>
-                </div>
                 <PolygonDraw />
                 <ScaleControl position="bottomleft" />
-                <MapPrint
-                    position="topright"
-                    sizeModes={["Current", "A4Portrait", "A4Landscape"]}
-                    hideControlContainer={false}
-                    hideClasses={[
-                        "leaflet-full-screen-specific-name",
-                        "leaflet-top",
-                        "leaflet-control-easyPrint",
-                        "leaflet-draw",
-                    ]}
-                    title="Print"
-                />
             </MapContainer>
         ),
         [map, $baseTileLayer, $thunderforestApiKey],
@@ -933,11 +921,87 @@ export const Map = ({ className }: { className?: string }) => {
         }
     }, [$peerSeekerLocations, map]);
 
-    // Map click handler for Picking Hider Spot and 2-tap Quick Thermometer
+    // Render Manual Backup Sketch lines, zones, and live drawing preview
+    useEffect(() => {
+        if (!map) return;
+        map.eachLayer((layer: any) => {
+            if (layer.sketchLayer) map.removeLayer(layer);
+        });
+
+        for (const sk of $manualSketches) {
+            if (sk.kind === "line" && sk.points.length >= 2) {
+                const poly = L.polyline(sk.points, {
+                    color: sk.color,
+                    weight: 4,
+                    dashArray: "8 6",
+                    opacity: 0.9,
+                });
+                // @ts-expect-error marker flag for cleanup
+                poly.sketchLayer = true;
+                poly.addTo(map);
+            } else if (sk.kind === "zone" && sk.points.length >= 3) {
+                const area = L.polygon(sk.points, {
+                    color: sk.color,
+                    weight: 2.5,
+                    fillColor: sk.color,
+                    fillOpacity: 0.22,
+                });
+                // @ts-expect-error marker flag for cleanup
+                area.sketchLayer = true;
+                area.addTo(map);
+            }
+        }
+
+        if ($sketchMode !== "off" && $activeSketchPoints.length > 0) {
+            for (const pt of $activeSketchPoints) {
+                const dot = L.circleMarker(pt, {
+                    radius: 5,
+                    color: "#ffffff",
+                    weight: 2,
+                    fillColor: "#f97316",
+                    fillOpacity: 1,
+                });
+                // @ts-expect-error marker flag for cleanup
+                dot.sketchLayer = true;
+                dot.addTo(map);
+            }
+            if ($sketchMode === "line" && $activeSketchPoints.length >= 2) {
+                const preview = L.polyline($activeSketchPoints, {
+                    color: "#f97316",
+                    weight: 3,
+                    dashArray: "6 4",
+                });
+                // @ts-expect-error marker flag for cleanup
+                preview.sketchLayer = true;
+                preview.addTo(map);
+            } else if ($sketchMode === "zone" && $activeSketchPoints.length >= 3) {
+                const preview = L.polygon($activeSketchPoints, {
+                    color: "#f97316",
+                    weight: 2,
+                    dashArray: "6 4",
+                    fillColor: "#f97316",
+                    fillOpacity: 0.2,
+                });
+                // @ts-expect-error marker flag for cleanup
+                preview.sketchLayer = true;
+                preview.addTo(map);
+            }
+        }
+    }, [$manualSketches, $activeSketchPoints, $sketchMode, map]);
+
+    // Map click handler for Manual Sketch Tool, Picking Hider Spot, and 2-tap Quick Thermometer
     useEffect(() => {
         if (!map) return;
 
         const onMapClick = (e: L.LeafletMouseEvent) => {
+            if (sketchToolMode.get() !== "off") {
+                activeSketchPoints.set([
+                    ...activeSketchPoints.get(),
+                    [e.latlng.lat, e.latlng.lng],
+                ]);
+                return;
+            }
+
             if (pickingHiderSpot.get()) {
                 const { lat, lng } = e.latlng;
                 hiderMode.set({ latitude: lat, longitude: lng });

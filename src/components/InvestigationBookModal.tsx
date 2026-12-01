@@ -58,10 +58,12 @@ import {
     answerPhotoQuestion,
     askPhotoQuestionInRoom,
     askQuestionInRoom,
+    cancelScheduledHiderAnswer,
     compressImageToDataUrl,
     hydrateHiderPendingFromActiveQuestion,
     randomizeActiveQuestion,
     roomState,
+    scheduleHiderAnswerAtDeadline,
     sendHiderAnswer,
     vetoActiveQuestion,
 } from "@/lib/room";
@@ -993,84 +995,193 @@ export const InvestigationBookModal = () => {
                                             </div>
                                         ) : (
                                             <>
-                                                {pendingForActive && (
-                                                    <div className="text-xs font-medium text-emerald-300">
-                                                        {isDe
-                                                            ? pendingForActive.verdictDe
-                                                            : pendingForActive.verdictEn}
+                                                {pendingForActive?.scheduledSendAt ? (
+                                                    <div className="rounded-lg border border-indigo-400/70 bg-indigo-950/60 p-2.5 space-y-2">
+                                                        <div className="text-xs font-semibold text-indigo-200 flex items-center justify-between gap-2">
+                                                            <span>
+                                                                ⏱{" "}
+                                                                {isDe
+                                                                    ? "Antwort vorgemerkt"
+                                                                    : "Answer Queued"}
+                                                            </span>
+                                                            <span className="font-mono">
+                                                                {formatDurationMs(
+                                                                    Math.max(
+                                                                        0,
+                                                                        pendingForActive.scheduledSendAt -
+                                                                            now,
+                                                                    ),
+                                                                )}
+                                                            </span>
+                                                        </div>
+                                                        <div className="grid grid-cols-2 gap-1.5">
+                                                            <Button
+                                                                size="sm"
+                                                                className="h-7 bg-emerald-600 hover:bg-emerald-700 text-xs"
+                                                                onClick={() =>
+                                                                    void sendHiderAnswer(
+                                                                        activeQ.requestId,
+                                                                        pendingForActive.scheduledOverrideBoolean,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {isDe
+                                                                    ? "Jetzt senden"
+                                                                    : "Send Now"}
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant="outline"
+                                                                className="h-7 text-xs"
+                                                                onClick={() =>
+                                                                    cancelScheduledHiderAnswer(
+                                                                        activeQ.requestId,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {isDe
+                                                                    ? "Abbrechen"
+                                                                    : "Cancel"}
+                                                            </Button>
+                                                        </div>
                                                     </div>
+                                                ) : (
+                                                    <>
+                                                        {pendingForActive && (
+                                                            <div className="text-xs font-medium text-emerald-300">
+                                                                {isDe
+                                                                    ? pendingForActive.verdictDe
+                                                                    : pendingForActive.verdictEn}
+                                                            </div>
+                                                        )}
+                                                        {pendingForActive &&
+                                                            !pendingForActive.needsManualAnswer && (
+                                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                                                    <Button
+                                                                        size="sm"
+                                                                        className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                                                                        onClick={() =>
+                                                                            void sendHiderAnswer(
+                                                                                activeQ.requestId,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        <Send className="h-3.5 w-3.5" />
+                                                                        {isDe
+                                                                            ? "Sofort senden"
+                                                                            : "Send Now"}
+                                                                    </Button>
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="gap-1.5 border-indigo-400/70 text-indigo-200 hover:bg-indigo-950/60"
+                                                                        onClick={() =>
+                                                                            scheduleHiderAnswerAtDeadline(
+                                                                                activeQ.requestId,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        <Clock className="h-3.5 w-3.5" />
+                                                                        {isDe
+                                                                            ? "Bei Timer-Ende"
+                                                                            : "At Timer End"}
+                                                                    </Button>
+                                                                </div>
+                                                            )}
+                                                        <div className="grid grid-cols-2 gap-1.5">
+                                                            <Button
+                                                                size="sm"
+                                                                variant={
+                                                                    !pendingForActive ||
+                                                                    pendingForActive.needsManualAnswer
+                                                                        ? "default"
+                                                                        : "outline"
+                                                                }
+                                                                className={
+                                                                    !pendingForActive ||
+                                                                    pendingForActive.needsManualAnswer
+                                                                        ? "bg-emerald-600 hover:bg-emerald-700"
+                                                                        : ""
+                                                                }
+                                                                onClick={() =>
+                                                                    void sendHiderAnswer(
+                                                                        activeQ.requestId,
+                                                                        true,
+                                                                    )
+                                                                }
+                                                            >
+                                                                ✓{" "}
+                                                                {isDe
+                                                                    ? "JA senden"
+                                                                    : "Send YES"}
+                                                            </Button>
+                                                            <Button
+                                                                size="sm"
+                                                                variant={
+                                                                    !pendingForActive ||
+                                                                    pendingForActive.needsManualAnswer
+                                                                        ? "default"
+                                                                        : "outline"
+                                                                }
+                                                                className={
+                                                                    !pendingForActive ||
+                                                                    pendingForActive.needsManualAnswer
+                                                                        ? "bg-rose-600 hover:bg-rose-700"
+                                                                        : ""
+                                                                }
+                                                                onClick={() =>
+                                                                    void sendHiderAnswer(
+                                                                        activeQ.requestId,
+                                                                        false,
+                                                                    )
+                                                                }
+                                                            >
+                                                                ✕{" "}
+                                                                {isDe
+                                                                    ? "NEIN senden"
+                                                                    : "Send NO"}
+                                                            </Button>
+                                                        </div>
+                                                        {(!pendingForActive ||
+                                                            pendingForActive.needsManualAnswer) &&
+                                                            pendingForActive && (
+                                                                <div className="grid grid-cols-2 gap-1.5">
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="h-7 text-[11px] border-indigo-400/60 text-indigo-200"
+                                                                        onClick={() =>
+                                                                            scheduleHiderAnswerAtDeadline(
+                                                                                activeQ.requestId,
+                                                                                true,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        ⏱{" "}
+                                                                        {isDe
+                                                                            ? "JA bei Ende"
+                                                                            : "YES at End"}
+                                                                    </Button>
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="h-7 text-[11px] border-indigo-400/60 text-indigo-200"
+                                                                        onClick={() =>
+                                                                            scheduleHiderAnswerAtDeadline(
+                                                                                activeQ.requestId,
+                                                                                false,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        ⏱{" "}
+                                                                        {isDe
+                                                                            ? "NEIN bei Ende"
+                                                                            : "NO at End"}
+                                                                    </Button>
+                                                                </div>
+                                                            )}
+                                                    </>
                                                 )}
-                                                {pendingForActive &&
-                                                    !pendingForActive.needsManualAnswer && (
-                                                        <Button
-                                                            size="sm"
-                                                            className="w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-                                                            onClick={() =>
-                                                                void sendHiderAnswer(
-                                                                    activeQ.requestId,
-                                                                )
-                                                            }
-                                                        >
-                                                            <Send className="h-3.5 w-3.5" />
-                                                            {isDe
-                                                                ? "Auto-Antwort senden"
-                                                                : "Send Auto-Answer"}
-                                                        </Button>
-                                                    )}
-                                                <div className="grid grid-cols-2 gap-1.5">
-                                                    <Button
-                                                        size="sm"
-                                                        variant={
-                                                            !pendingForActive ||
-                                                            pendingForActive.needsManualAnswer
-                                                                ? "default"
-                                                                : "outline"
-                                                        }
-                                                        className={
-                                                            !pendingForActive ||
-                                                            pendingForActive.needsManualAnswer
-                                                                ? "bg-emerald-600 hover:bg-emerald-700"
-                                                                : ""
-                                                        }
-                                                        onClick={() =>
-                                                            void sendHiderAnswer(
-                                                                activeQ.requestId,
-                                                                true,
-                                                            )
-                                                        }
-                                                    >
-                                                        ✓{" "}
-                                                        {isDe
-                                                            ? "JA senden"
-                                                            : "Send YES"}
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant={
-                                                            !pendingForActive ||
-                                                            pendingForActive.needsManualAnswer
-                                                                ? "default"
-                                                                : "outline"
-                                                        }
-                                                        className={
-                                                            !pendingForActive ||
-                                                            pendingForActive.needsManualAnswer
-                                                                ? "bg-rose-600 hover:bg-rose-700"
-                                                                : ""
-                                                        }
-                                                        onClick={() =>
-                                                            void sendHiderAnswer(
-                                                                activeQ.requestId,
-                                                                false,
-                                                            )
-                                                        }
-                                                    >
-                                                        ✕{" "}
-                                                        {isDe
-                                                            ? "NEIN senden"
-                                                            : "Send NO"}
-                                                    </Button>
-                                                </div>
                                                 {$hider === false && (
                                                     <p className="text-[11px] text-amber-300/90">
                                                         {isDe

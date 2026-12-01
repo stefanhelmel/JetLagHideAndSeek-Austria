@@ -5,14 +5,17 @@ import {
     BellRing,
     BookOpen,
     Camera,
+    Check,
     Clock,
     Compass,
     Crosshair,
     Dices,
+    Filter,
     Inbox,
     Layers,
     Lock,
     MapPin,
+    Pencil,
     Radio,
     Search,
     Send,
@@ -22,6 +25,7 @@ import {
     Timer,
     TrainFront,
     Trash2,
+    Undo2,
     Unlock,
     Volume2,
     VolumeX,
@@ -53,7 +57,9 @@ import {
     isPointInAustriaBbox,
     searchBundledStations,
 } from "@/lib/austria-data";
+import { SidebarContext } from "@/components/ui/sidebar-l";
 import {
+    activeSketchPoints,
     applyRegionPreset,
     followMe,
     gameControlModalOpen,
@@ -65,10 +71,12 @@ import {
     investigationModalOpen,
     leafletMapContext,
     liveRoomModalOpen,
+    manualSketches,
     myGpsLocation,
     pendingIncomingQuestions,
     pickingHiderSpot,
     playerRole,
+    questions,
     quickThermoStart,
     resetMapDialogOpen,
     resetMapState,
@@ -78,6 +86,7 @@ import {
     showTramOverlay,
     showTransitOverlay,
     showTutorial,
+    sketchToolMode,
 } from "@/lib/context";
 import {
     cardMode,
@@ -86,11 +95,12 @@ import {
     resetDeckForNewRound,
 } from "@/lib/deck";
 import {
-    createInitialGameSession,
+    clearQuestionLogAndActive,
     formatDurationMs,
     gameSession,
     getCurrentHiderTeam,
     getCurrentRunMs,
+    resetEntireGameSession,
     setGameSizeRule,
     useGameTimers,
 } from "@/lib/game-session";
@@ -99,11 +109,14 @@ import {
     answerPhotoQuestion,
     broadcastCurseCleared,
     broadcastGameSessionSync,
+    cancelScheduledHiderAnswer,
+    checkAndFlushScheduledHiderAnswers,
     compressImageToDataUrl,
     dismissIncomingQuestion,
     hydrateHiderPendingFromActiveQuestion,
     randomizeActiveQuestion,
     roomState,
+    scheduleHiderAnswerAtDeadline,
     sendHiderAnswer,
     vetoActiveQuestion,
 } from "@/lib/room";
@@ -165,10 +178,18 @@ export const GameHud = () => {
     const $activeAlert = useStore(activeGameAlert);
     const $soundOn = useStore(alertSoundEnabled);
     const $resetDialogOpen = useStore(resetMapDialogOpen);
+    const $questions = useStore(questions);
+    const $manualSketches = useStore(manualSketches);
+    const $activeSketchPoints = useStore(activeSketchPoints);
+    const $sketchMode = useStore(sketchToolMode);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang, toggleLang, t, fmt } = useI18n();
     const isDe = lang === "de";
+
+    useEffect(() => {
+        checkAndFlushScheduledHiderAnswers(now);
+    }, [now]);
 
     const currentHiderTeam = getCurrentHiderTeam($session);
     const availableQuestionCount = OFFICIAL_QUESTIONS.filter(
@@ -644,8 +665,141 @@ export const GameHud = () => {
                         </button>
                         <button
                             type="button"
+                            onClick={() => {
+                                sketchToolMode.set(
+                                    $sketchMode === "off" ? "line" : "off",
+                                );
+                                setLayersPopoverOpen(false);
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium transition ${
+                                $sketchMode !== "off" ||
+                                $manualSketches.length > 0
+                                    ? "bg-orange-600 text-white"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
+                        >
+                            <Pencil className="h-3 w-3" />
+                            {isDe ? "Skizze / Zeichnen" : "Sketch"}
+                        </button>
+                        <button
+                            type="button"
                             onClick={() => setLayersPopoverOpen(false)}
                             className="rounded-full p-0.5 text-slate-400 hover:text-white"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                )}
+
+                {/* Easy Backup Sketch Toolbar (Tap points on map -> Finish Line or Zone) */}
+                {$sketchMode !== "off" && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-orange-500/80 bg-slate-900/95 px-3 py-2 text-xs text-white shadow-xl backdrop-blur">
+                        <div className="flex items-center rounded-full bg-slate-800 p-0.5">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    sketchToolMode.set("line");
+                                    activeSketchPoints.set([]);
+                                }}
+                                className={`rounded-full px-2 py-0.5 font-medium ${
+                                    $sketchMode === "line"
+                                        ? "bg-orange-600 text-white"
+                                        : "text-slate-300"
+                                }`}
+                            >
+                                {isDe ? "Linie" : "Line"}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    sketchToolMode.set("zone");
+                                    activeSketchPoints.set([]);
+                                }}
+                                className={`rounded-full px-2 py-0.5 font-medium ${
+                                    $sketchMode === "zone"
+                                        ? "bg-orange-600 text-white"
+                                        : "text-slate-300"
+                                }`}
+                            >
+                                {isDe ? "Fläche / Box" : "Zone / Box"}
+                            </button>
+                        </div>
+                        <span className="text-orange-200">
+                            {isDe
+                                ? `Karte antippen (${$activeSketchPoints.length} Pkt.)`
+                                : `Tap map (${$activeSketchPoints.length} pts)`}
+                        </span>
+                        <Button
+                            size="sm"
+                            className="h-6 bg-emerald-600 hover:bg-emerald-700 px-2 text-[11px] gap-1"
+                            disabled={
+                                $sketchMode === "line"
+                                    ? $activeSketchPoints.length < 2
+                                    : $activeSketchPoints.length < 3
+                            }
+                            onClick={() => {
+                                const pts = activeSketchPoints.get();
+                                manualSketches.set([
+                                    ...manualSketches.get(),
+                                    {
+                                        id: `sk-${Date.now()}`,
+                                        kind: $sketchMode,
+                                        points: pts,
+                                        color:
+                                            $sketchMode === "line"
+                                                ? "#f97316"
+                                                : "#e11d48",
+                                    },
+                                ]);
+                                activeSketchPoints.set([]);
+                            }}
+                        >
+                            <Check className="h-3 w-3" />
+                            {isDe ? "Speichern" : "Save"}
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[11px] gap-1"
+                            disabled={
+                                $activeSketchPoints.length === 0 &&
+                                $manualSketches.length === 0
+                            }
+                            onClick={() => {
+                                const pts = activeSketchPoints.get();
+                                if (pts.length > 0) {
+                                    activeSketchPoints.set(pts.slice(0, -1));
+                                } else {
+                                    manualSketches.set(
+                                        manualSketches.get().slice(0, -1),
+                                    );
+                                }
+                            }}
+                            title={isDe ? "Rückgängig" : "Undo"}
+                        >
+                            <Undo2 className="h-3 w-3" />
+                        </Button>
+                        {$manualSketches.length > 0 && (
+                            <Button
+                                size="sm"
+                                variant="destructive"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() => {
+                                    manualSketches.set([]);
+                                    activeSketchPoints.set([]);
+                                }}
+                            >
+                                {isDe ? "Alle löschen" : "Clear"}
+                            </Button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                activeSketchPoints.set([]);
+                                sketchToolMode.set("off");
+                            }}
+                            className="rounded-full p-0.5 text-slate-400 hover:text-white"
+                            title={isDe ? "Zeichnen beenden" : "Close sketch"}
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
@@ -987,7 +1141,57 @@ export const GameHud = () => {
                                                     {details}
                                                 </div>
                                             )}
-                                            {item.needsManualAnswer ? (
+                                            {item.scheduledSendAt ? (
+                                                <div className="rounded-lg border border-indigo-400/70 bg-indigo-950/60 p-2.5 space-y-2">
+                                                    <div className="flex items-center justify-between text-xs font-semibold text-indigo-200">
+                                                        <span>
+                                                            ⏱{" "}
+                                                            {isDe
+                                                                ? "Antwort vorgemerkt"
+                                                                : "Answer Queued"}
+                                                        </span>
+                                                        <span className="font-mono">
+                                                            {formatDurationMs(
+                                                                Math.max(
+                                                                    0,
+                                                                    item.scheduledSendAt -
+                                                                        now,
+                                                                ),
+                                                            )}
+                                                        </span>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-1.5">
+                                                        <Button
+                                                            size="sm"
+                                                            className="h-7 bg-emerald-600 hover:bg-emerald-700 text-xs"
+                                                            onClick={() =>
+                                                                void sendHiderAnswer(
+                                                                    item.requestId,
+                                                                    item.scheduledOverrideBoolean,
+                                                                )
+                                                            }
+                                                        >
+                                                            {isDe
+                                                                ? "Jetzt senden"
+                                                                : "Send Now"}
+                                                        </Button>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="h-7 text-xs"
+                                                            onClick={() =>
+                                                                cancelScheduledHiderAnswer(
+                                                                    item.requestId,
+                                                                )
+                                                            }
+                                                        >
+                                                            {isDe
+                                                                ? "Abbrechen"
+                                                                : "Cancel"}
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            ) : item.needsManualAnswer ? (
                                                 <div className="space-y-1.5">
                                                     {$hider === false && (
                                                         <Button
@@ -1017,8 +1221,8 @@ export const GameHud = () => {
                                                         >
                                                             ✓{" "}
                                                             {isDe
-                                                                ? "JA senden"
-                                                                : "Send YES"}
+                                                                ? "JA sofort"
+                                                                : "YES Now"}
                                                         </Button>
                                                         <Button
                                                             size="sm"
@@ -1032,24 +1236,75 @@ export const GameHud = () => {
                                                         >
                                                             ✕{" "}
                                                             {isDe
-                                                                ? "NEIN senden"
-                                                                : "Send NO"}
+                                                                ? "NEIN sofort"
+                                                                : "NO Now"}
+                                                        </Button>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-1.5">
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="h-7 text-[11px] border-indigo-400/60 text-indigo-200"
+                                                            onClick={() =>
+                                                                scheduleHiderAnswerAtDeadline(
+                                                                    item.requestId,
+                                                                    true,
+                                                                )
+                                                            }
+                                                        >
+                                                            ⏱{" "}
+                                                            {isDe
+                                                                ? "JA bei Ende"
+                                                                : "YES at End"}
+                                                        </Button>
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="h-7 text-[11px] border-indigo-400/60 text-indigo-200"
+                                                            onClick={() =>
+                                                                scheduleHiderAnswerAtDeadline(
+                                                                    item.requestId,
+                                                                    false,
+                                                                )
+                                                            }
+                                                        >
+                                                            ⏱{" "}
+                                                            {isDe
+                                                                ? "NEIN bei Ende"
+                                                                : "NO at End"}
                                                         </Button>
                                                     </div>
                                                 </div>
                                             ) : (
-                                                <Button
-                                                    size="sm"
-                                                    className="w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-                                                    onClick={() =>
-                                                        void sendHiderAnswer(
-                                                            item.requestId,
-                                                        )
-                                                    }
-                                                >
-                                                    <Send className="h-3.5 w-3.5" />
-                                                    {t.sendAnswer}
-                                                </Button>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                                    <Button
+                                                        size="sm"
+                                                        className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                                                        onClick={() =>
+                                                            void sendHiderAnswer(
+                                                                item.requestId,
+                                                            )
+                                                        }
+                                                    >
+                                                        <Send className="h-3.5 w-3.5" />
+                                                        {t.sendAnswer}
+                                                    </Button>
+                                                    <Button
+                                                        size="sm"
+                                                        variant="outline"
+                                                        className="gap-1.5 border-indigo-400/70 text-indigo-200 hover:bg-indigo-950/60"
+                                                        onClick={() =>
+                                                            scheduleHiderAnswerAtDeadline(
+                                                                item.requestId,
+                                                            )
+                                                        }
+                                                    >
+                                                        <Clock className="h-3.5 w-3.5" />
+                                                        {isDe
+                                                            ? "Bei Timer-Ende"
+                                                            : "At Timer End"}
+                                                    </Button>
+                                                </div>
                                             )}
                                         </>
                                     )}
@@ -1436,6 +1691,24 @@ export const GameHud = () => {
                                     : `Ask Question (${availableQuestionCount})`}
                             </span>
                         </Button>
+                        {$questions.length > 0 && (
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                className="h-8 gap-1 px-2.5 text-xs font-medium"
+                                onClick={() =>
+                                    SidebarContext.get().toggleSidebar()
+                                }
+                                title={
+                                    isDe
+                                        ? "Aktive Karten-Filter bearbeiten"
+                                        : "Edit active map filters"
+                                }
+                            >
+                                <Filter className="h-3.5 w-3.5 text-sky-400" />
+                                <span>{$questions.length}</span>
+                            </Button>
+                        )}
                         <Button
                             size="sm"
                             variant="secondary"
@@ -1495,22 +1768,24 @@ export const GameHud = () => {
                         <Button
                             type="button"
                             className="w-full justify-start gap-2 bg-rose-600 hover:bg-rose-700 text-white"
-                            onClick={() => {
-                                resetMapState();
+                            onClick={async () => {
+                                resetMapState({ clearHiderSpot: true });
+                                clearQuestionLogAndActive();
+                                await broadcastGameSessionSync();
                                 resetMapDialogOpen.set(false);
                                 toast.success(
                                     isDe
-                                        ? "Karte & Fragen geleert!"
-                                        : "Map & questions cleared!",
-                                    { autoClose: 2000 },
+                                        ? "Karte, Fragen-Verlauf & Versteck geleert!"
+                                        : "Map, Question Log & Spot cleared!",
+                                    { autoClose: 2200 },
                                 );
                             }}
                         >
                             <Trash2 className="h-4 w-4 shrink-0" />
                             <span className="text-left">
                                 {isDe
-                                    ? "Nur Karte & Fragen leeren (Lokal)"
-                                    : "Clear Map & Questions Only (Local)"}
+                                    ? "Karte, Verlauf & Versteck leeren"
+                                    : "Clear Map, Question Log & Spot"}
                             </span>
                         </Button>
                         <Button
@@ -1518,26 +1793,18 @@ export const GameHud = () => {
                             variant="outline"
                             className="w-full justify-start gap-2 border-rose-500/60 text-rose-300 hover:bg-rose-950/60"
                             onClick={async () => {
-                                resetMapState();
+                                resetMapState({ clearHiderSpot: true });
                                 resetDeckForNewRound();
-                                const cur = gameSession.get();
-                                const fresh = createInitialGameSession(
-                                    cur.gameSize,
-                                );
-                                gameSession.set({
-                                    ...fresh,
-                                    teams: cur.teams,
-                                    hiderOrderTeamIds: cur.hiderOrderTeamIds,
-                                    currentHiderTeamId: cur.currentHiderTeamId,
-                                    rounds: cur.rounds,
-                                    sessionUpdatedAt: Date.now(),
+                                resetEntireGameSession({
+                                    keepTeams: true,
+                                    keepRounds: true,
                                 });
                                 await broadcastGameSessionSync();
                                 resetMapDialogOpen.set(false);
                                 toast.info(
                                     isDe
-                                        ? "Komplette Runde & Karte zurückgesetzt!"
-                                        : "Full round & map reset!",
+                                        ? "Komplette Runde, Timer & Verlauf zurückgesetzt!"
+                                        : "Full round, timers & log reset!",
                                     { autoClose: 2500 },
                                 );
                             }}
@@ -1545,8 +1812,8 @@ export const GameHud = () => {
                             <AlertTriangle className="h-4 w-4 shrink-0" />
                             <span className="text-left">
                                 {isDe
-                                    ? "Komplette Runde zurücksetzen (Timer, Verlauf, Flüche)"
-                                    : "Reset Full Round (Timer, Log, Curses)"}
+                                    ? "Komplette Runde & Timer zurücksetzen"
+                                    : "Reset Full Round & Timers"}
                             </span>
                         </Button>
                         <Button

@@ -45,6 +45,7 @@ import {
     playerRole,
     questions,
     resetMapDialogOpen,
+    resetMapState,
 } from "@/lib/context";
 import { cardMode, resetDeckForNewRound } from "@/lib/deck";
 import {
@@ -55,7 +56,7 @@ import {
     getBestRunsByTeam,
     getCurrentHiderTeam,
     getCurrentRunMs,
-    markHiderCaught,
+    markHiderCaughtAndRotate,
     randomizeHiderOrder,
     removeTeam,
     setCurrentHiderTeam,
@@ -150,21 +151,21 @@ export const GameControlModal = () => {
             currentHiderTeam?.name ||
             $nickname.trim() ||
             (isDe ? "Verstecker" : "Hider");
-        const { score } = markHiderCaught(hiderName);
+        const { score, nextHiderTeam } = markHiderCaughtAndRotate(hiderName);
+        resetMapState({ clearHiderSpot: true });
+        resetDeckForNewRound();
         await broadcastGameSessionSync();
         triggerGameAlert({
             kind: "phase",
-            titleDe: `${hiderName} gefunden!`,
-            titleEn: `${hiderName} Caught!`,
-            messageDe: `Zeit: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} Min. Bonus = ${formatDurationMs(score.totalMs)}`,
-            messageEn: `Run: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} min bonus = ${formatDurationMs(score.totalMs)}`,
+            titleDe: `${hiderName} gefunden! (${formatDurationMs(score.totalMs)})`,
+            titleEn: `${hiderName} Caught! (${formatDurationMs(score.totalMs)})`,
+            messageDe: `Zeit: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes} Min. Bonus = ${formatDurationMs(score.totalMs)} · Nächster Verstecker: ${nextHiderTeam?.name || "Nächstes Team"} (Rollen getauscht!)`,
+            messageEn: `Run: ${formatDurationMs(score.runMs)} + ${score.bonusMinutes}m bonus = ${formatDurationMs(score.totalMs)} · Next Hider: ${nextHiderTeam?.name || "Next team"} (roles rotated!)`,
         });
     };
 
     const handleRotateNextRound = async () => {
-        questions.set([]);
-        hiderMode.set(false);
-        hiderAnchorStation.set(null);
+        resetMapState({ clearHiderSpot: true });
         resetDeckForNewRound();
         const nextSess = advanceToNextHiderTeam();
         const nextTeam = getCurrentHiderTeam(nextSess);
@@ -785,7 +786,9 @@ export const GameControlModal = () => {
                                 onClick={() => void handleCaught()}
                             >
                                 <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                                {isDe ? "Gefunden!" : "Hider Caught!"}
+                                {isDe
+                                    ? "Gefunden! (Rotieren)"
+                                    : "Caught! (Next Team)"}
                             </Button>
                             <Button
                                 size="sm"
@@ -793,7 +796,7 @@ export const GameControlModal = () => {
                                 onClick={() => void handleRotateNextRound()}
                             >
                                 <RotateCcw className="h-3.5 w-3.5 mr-1" />
-                                {isDe ? "Nächstes Team" : "Next Team"}
+                                {isDe ? "Überspringen" : "Skip Team"}
                             </Button>
                         </div>
                     </div>

@@ -7,7 +7,9 @@ import {
     triggerGameAlert,
 } from "../src/lib/alerts";
 import {
+    hiderAnchorStation,
     hiderMode,
+    manualSketches,
     myTeamId,
     pendingIncomingQuestions,
     playerRole,
@@ -20,19 +22,26 @@ import {
     advanceToNextHiderTeam,
     checkAndApplyTimerTransitions,
     checkAndExpireTimedCurses,
+    clearQuestionLogAndActive,
     createInitialGameSession,
     gameSession,
     getBestRunsByTeam,
     getCurrentHiderTeam,
     markHiderCaught,
+    markHiderCaughtAndRotate,
     randomizeHiderOrder,
     recordLocalQuestionAsked,
+    resetEntireGameSession,
     setCurrentHiderTeam,
     startHidingPeriod,
     startSeekingPhase,
     updateTeamName,
 } from "../src/lib/game-session";
-import { hydrateHiderPendingFromActiveQuestion } from "../src/lib/room";
+import {
+    cancelScheduledHiderAnswer,
+    hydrateHiderPendingFromActiveQuestion,
+    scheduleHiderAnswerAtDeadline,
+} from "../src/lib/room";
 import { getDrawPlan } from "../src/lib/rules";
 
 describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
@@ -288,10 +297,95 @@ describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
         expect(pending[0].needsManualAnswer).toBe(true);
     });
 
-    it("resets map questions and thermo state cleanly via resetMapState()", () => {
+    it("resets map questions, sketches, hider spot, and thermo state cleanly via resetMapState({ clearHiderSpot: true })", () => {
         quickThermoStart.set({ lat: 48.2, lng: 16.37 });
-        resetMapState();
+        hiderMode.set({ latitude: 48.21, longitude: 16.38 });
+        manualSketches.set([
+            {
+                id: "sk1",
+                kind: "line",
+                points: [
+                    [48.2, 16.3],
+                    [48.22, 16.35],
+                ],
+                color: "#f97316",
+            },
+        ]);
+        resetMapState({ clearHiderSpot: true });
         expect(questions.get()).toEqual([]);
         expect(quickThermoStart.get()).toBeNull();
+        expect(hiderMode.get()).toBe(false);
+        expect(hiderAnchorStation.get()).toBeNull();
+        expect(manualSketches.get()).toEqual([]);
+    });
+
+    it("rotates Hider team automatically on markHiderCaughtAndRotate and resets round state", () => {
+        myTeamId.set("team-2");
+        setCurrentHiderTeam("team-1");
+        expect(playerRole.get()).toBe("seeker");
+
+        startSeekingPhase(10_000);
+        recordLocalQuestionAsked({
+            catalogId: "radar-1km",
+            category: "radar",
+            titleDe: "Radar 1 km",
+            titleEn: "Radar 1 km",
+        });
+
+        const { score, nextHiderTeam } = markHiderCaughtAndRotate(
+            "Team 1",
+            130_000,
+        );
+        expect(score.runMs).toBe(120_000);
+        expect(nextHiderTeam?.id).toBe("team-2");
+        // Since myTeamId is team-2, playerRole automatically flips to hider!
+        expect(playerRole.get()).toBe("hider");
+        const cur = gameSession.get();
+        expect(cur.phase).toBe("setup");
+        expect(cur.questionLog).toEqual([]);
+        expect(cur.rounds).toHaveLength(1);
+    });
+
+    it("clears question log & active question cleanly and supports full session reset", () => {
+        startSeekingPhase(1000);
+        recordLocalQuestionAsked({
+            catalogId: "radar-1km",
+            category: "radar",
+            titleDe: "Radar 1 km",
+            titleEn: "Radar 1 km",
+        });
+        expect(gameSession.get().questionLog).toHaveLength(1);
+
+        clearQuestionLogAndActive();
+        expect(gameSession.get().questionLog).toEqual([]);
+        expect(gameSession.get().askedCounts).toEqual({});
+
+        const reset = resetEntireGameSession({
+            keepTeams: false,
+            keepRounds: false,
+        });
+        expect(reset.phase).toBe("setup");
+        expect(reset.rounds).toEqual([]);
+    });
+
+    it("schedules and cancels delayed Hider answers right before deadlineAt", () => {
+        const now = Date.now();
+        pendingIncomingQuestions.set([
+            {
+                requestId: "req-delay",
+                askedBy: "Max",
+                receivedAt: now,
+                deadlineAt: now + 300_000,
+                verdictDe: "JA",
+                verdictEn: "YES",
+            },
+        ]);
+        scheduleHiderAnswerAtDeadline("req-delay", true);
+        const queued = pendingIncomingQuestions.get()[0];
+        expect(queued.scheduledSendAt).toBe(now + 300_000 - 3000);
+        expect(queued.scheduledOverrideBoolean).toBe(true);
+
+        cancelScheduledHiderAnswer("req-delay");
+        expect(pendingIncomingQuestions.get()[0].scheduledSendAt).toBeUndefined();
     });
 });

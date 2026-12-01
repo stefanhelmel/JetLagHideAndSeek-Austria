@@ -507,6 +507,90 @@ export function markHiderCaught(
     return { session: next, score };
 }
 
+/**
+ * Records the finished run in `rounds`, resets round-specific timers/questions/curses/logs,
+ * and automatically rotates `currentHiderTeamId` to the next team in `hiderOrderTeamIds`.
+ */
+export function markHiderCaughtAndRotate(
+    hiderName?: string,
+    now = Date.now(),
+): {
+    session: GameSessionState;
+    score: RoundScoreEntry;
+    nextHiderTeam: TeamEntry | null;
+} {
+    const { session: afterCatch, score } = markHiderCaught(hiderName, now);
+    const order =
+        afterCatch.hiderOrderTeamIds.length > 0
+            ? afterCatch.hiderOrderTeamIds.filter((id) =>
+                  afterCatch.teams.some((t) => t.id === id),
+              )
+            : afterCatch.teams.map((t) => t.id);
+    const curIdx = afterCatch.currentHiderTeamId
+        ? order.indexOf(afterCatch.currentHiderTeamId)
+        : -1;
+    const nextHiderId =
+        order.length > 0 ? order[(curIdx + 1) % order.length] : null;
+    const fresh = createInitialGameSession(afterCatch.gameSize);
+    const next: GameSessionState = {
+        ...fresh,
+        teams: afterCatch.teams,
+        hiderOrderTeamIds: order,
+        currentHiderTeamId: nextHiderId,
+        rounds: afterCatch.rounds,
+        sessionUpdatedAt: now,
+    };
+    gameSession.set(next);
+    syncRoleFromTeamBinding(next);
+    return {
+        session: next,
+        score,
+        nextHiderTeam: getCurrentHiderTeam(next),
+    };
+}
+
+/**
+ * Clears active question, question log, and asked counts while preserving team setup & timers.
+ */
+export function clearQuestionLogAndActive(now = Date.now()): GameSessionState {
+    const cur = gameSession.get();
+    const next: GameSessionState = {
+        ...cur,
+        activeQuestion: null,
+        askedCounts: {},
+        questionLog: [],
+        sessionUpdatedAt: now,
+    };
+    gameSession.set(next);
+    return next;
+}
+
+/**
+ * Resets the game session cleanly (optionally keeping configured teams and round history).
+ */
+export function resetEntireGameSession(options?: {
+    keepTeams?: boolean;
+    keepRounds?: boolean;
+}): GameSessionState {
+    const cur = gameSession.get();
+    const fresh = createInitialGameSession(cur.gameSize);
+    const next: GameSessionState = {
+        ...fresh,
+        teams: options?.keepTeams ? cur.teams : fresh.teams,
+        hiderOrderTeamIds: options?.keepTeams
+            ? cur.hiderOrderTeamIds
+            : fresh.hiderOrderTeamIds,
+        currentHiderTeamId: options?.keepTeams
+            ? cur.currentHiderTeamId
+            : fresh.currentHiderTeamId,
+        rounds: options?.keepRounds ? cur.rounds : [],
+        sessionUpdatedAt: Date.now(),
+    };
+    gameSession.set(next);
+    syncRoleFromTeamBinding(next);
+    return next;
+}
+
 export function recordLocalQuestionAsked(params: {
     catalogId: string;
     category: QuestionCategory;

@@ -16,18 +16,22 @@ import {
     playerNickname,
     playerRole,
     questions,
+    resetMapState,
+    savedRoomCode,
     shareSeekerGps,
 } from "@/lib/context";
 import {
     cardMode,
     type CardMode,
     enqueueQuestionDraw,
+    resetDeckForNewRound,
 } from "@/lib/deck";
 import {
     type ActiveCurseState,
     type ActiveQuestionState,
     adjustSessionTimestampsForClockOffset,
     checkAndApplyOverdueQuestion,
+    formatDurationMs,
     gameSession,
     type GameSessionState,
     getCurrentHiderTeam,
@@ -667,6 +671,7 @@ class LiveRoomManager {
         this.leave(false);
         const nonce = ++this.connectionNonce;
 
+        savedRoomCode.set(code);
         if (role) playerRole.set(role);
         if (nickname !== undefined) playerNickname.set(nickname);
 
@@ -845,6 +850,9 @@ class LiveRoomManager {
         this.seenMsgIds.clear();
         peerSeekerLocations.set({});
         pendingIncomingQuestions.set([]);
+        if (resetToast) {
+            savedRoomCode.set("");
+        }
         roomState.set({
             connected: false,
             status: "disconnected",
@@ -1102,12 +1110,33 @@ class LiveRoomManager {
                     break;
                 }
                 const prevPhase = localSess.phase;
+                const prevRoundsCount = localSess.rounds.length;
+                const prevHiderTeamId = localSess.currentHiderTeamId;
                 const adjusted = adjustSessionTimestampsForClockOffset(
                     body.session,
                     envelope.ts,
                 );
                 gameSession.set(adjusted);
                 syncRoleFromTeamBinding(adjusted);
+
+                // Detect automatic team rotation after a team was caught ("Gefunden!")
+                const didRotateAfterCatch =
+                    adjusted.rounds.length > prevRoundsCount &&
+                    adjusted.currentHiderTeamId !== prevHiderTeamId;
+                if (didRotateAfterCatch) {
+                    resetMapState({ clearHiderSpot: true });
+                    resetDeckForNewRound();
+                    const latestScore = adjusted.rounds[0];
+                    const nextTeam = getCurrentHiderTeam(adjusted);
+                    triggerGameAlert({
+                        kind: "phase",
+                        titleDe: `${latestScore?.hiderName || "Verstecker"} gefunden! (${formatDurationMs(latestScore?.totalMs ?? 0)})`,
+                        titleEn: `${latestScore?.hiderName || "Hider"} Caught! (${formatDurationMs(latestScore?.totalMs ?? 0)})`,
+                        messageDe: `Rollen automatisch gewechselt → Nächster Verstecker: ${nextTeam?.name || "Nächstes Team"}!`,
+                        messageEn: `Roles automatically rotated → Next Hider: ${nextTeam?.name || "Next team"}!`,
+                    });
+                }
+
                 if (adjusted.activeQuestion) {
                     void hydrateHiderPendingFromActiveQuestion(
                         adjusted.activeQuestion,
@@ -1116,7 +1145,7 @@ class LiveRoomManager {
                     pendingIncomingQuestions.set([]);
                 }
                 if (body.cardMode) cardMode.set(body.cardMode);
-                if (adjusted.phase !== prevPhase) {
+                if (!didRotateAfterCatch && adjusted.phase !== prevPhase) {
                     const hiderTeam = getCurrentHiderTeam(adjusted);
                     const teamLabel = hiderTeam?.name || "Hider";
                     if (adjusted.phase === "hiding_period") {
@@ -2186,6 +2215,71 @@ export function dismissIncomingQuestion(requestId: string) {
     pendingIncomingQuestions.set(
         pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
     );
+}
+
+/**
+ * Queues a Hider answer to send automatically 3 seconds before the response
+ * deadline expires (or immediately if <4.5s remain), so Hiders can use their
+ * full legal response window without risking overdue forfeiture.
+ */
+export function scheduleHiderAnswerAtDeadline(
+    requestId: string,
+    overrideBoolean?: boolean,
+) {
+    const now = Date.now();
+    const list = pendingIncomingQuestions.get();
+    const target = list.find((q) => q.requestId === requestId);
+    if (!target) return;
+    const deadlineAt = target.deadlineAt ?? now + 5 * 60_000;
+    const sendAt = Math.max(now + 1000, deadlineAt - 3000);
+    if (deadlineAt - now <= 4500) {
+        void sendHiderAnswer(requestId, overrideBoolean);
+        return;
+    }
+    pendingIncomingQuestions.set(
+        list.map((q) =>
+            q.requestId === requestId
+                ? {
+                      ...q,
+                      scheduledSendAt: sendAt,
+                      scheduledOverrideBoolean: overrideBoolean,
+                  }
+                : q,
+        ),
+    );
+}
+
+export function cancelScheduledHiderAnswer(requestId: string) {
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions.get().map((q) =>
+            q.requestId === requestId
+                ? {
+                      ...q,
+                      scheduledSendAt: undefined,
+                      scheduledOverrideBoolean: undefined,
+                  }
+                : q,
+        ),
+    );
+}
+
+export function checkAndFlushScheduledHiderAnswers(now = Date.now()) {
+    const list = pendingIncomingQuestions.get();
+    const due = list.filter(
+        (q) => typeof q.scheduledSendAt === "number" && now >= q.scheduledSendAt,
+    );
+    if (due.length === 0) return;
+
+    const dueIds = new Set(due.map((q) => q.requestId));
+    pendingIncomingQuestions.set(
+        list.map((q) =>
+            dueIds.has(q.requestId) ? { ...q, scheduledSendAt: undefined } : q,
+        ),
+    );
+
+    for (const item of due) {
+        void sendHiderAnswer(item.requestId, item.scheduledOverrideBoolean);
+    }
 }
 
 export async function broadcastSeekerLocation(gps: GpsPoint) {
