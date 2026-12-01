@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
     loadAustriaRailStations,
+    loadViennaSBahnLines,
+    loadViennaTramLines,
     loadViennaUBahnLines,
     loadViennaUBahnStations,
     stationsShareTransitLine,
@@ -25,6 +27,19 @@ describe("Vienna U-Bahn & Austria ÖBB transit data", () => {
         expect(lines.has("U3")).toBe(true);
         expect(lines.has("U4")).toBe(true);
         expect(lines.has("U6")).toBe(true);
+    });
+
+    it("loads bundled Vienna Straßenbahn (Bim/WLB) and S-Bahn lines", async () => {
+        const tramFc = await loadViennaTramLines();
+        expect(tramFc.features.length).toBeGreaterThan(200);
+        const tramLabels = tramFc.features.map((f) => f.properties.lines).join(",");
+        expect(tramLabels).toContain("49");
+        expect(tramLabels).toContain("WLB");
+
+        const sbahnFc = await loadViennaSBahnLines();
+        expect(sbahnFc.features.length).toBeGreaterThan(50);
+        const sbahnLabels = sbahnFc.features.map((f) => f.properties.lines).join(",");
+        expect(sbahnLabels).toContain("S45");
     });
 
     it("loads bundled Vienna U-Bahn stations with multi-line hubs", async () => {

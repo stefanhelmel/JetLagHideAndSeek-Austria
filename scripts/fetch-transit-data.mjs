@@ -13,16 +13,16 @@ const UBAHN_COLORS = {
     U6: "#9d6930",
 };
 
-function roundCoord(n) {
-    return Math.round(n * 1e5) / 1e5;
+function roundCoord(n, factor = 1e5) {
+    return Math.round(n * factor) / factor;
 }
 
-function roundGeometryCoords(coords) {
+function roundGeometryCoords(coords, factor = 1e5) {
     if (!Array.isArray(coords)) return coords;
     if (typeof coords[0] === "number") {
-        return [roundCoord(coords[0]), roundCoord(coords[1])];
+        return [roundCoord(coords[0], factor), roundCoord(coords[1], factor)];
     }
-    return coords.map(roundGeometryCoords);
+    return coords.map((c) => roundGeometryCoords(c, factor));
 }
 
 function slugify(str) {
@@ -328,10 +328,85 @@ async function fetchAustriaRailStations() {
     );
 }
 
+async function fetchViennaTramLines() {
+    const url =
+        "https://data.wien.gv.at/daten/geo?service=WFS&request=GetFeature&version=1.1.0&typeName=ogdwien:OEFFLINIENOGD&outputFormat=json&srsName=EPSG:4326&cql_filter=LTYP%20IN%20(%271%27,%276%27)";
+    const raw = await fetchJsonHttp1(url);
+    const features = (raw.features || [])
+        .map((f) => {
+            if (!f.geometry) return null;
+            const simplified = turf.simplify(f, {
+                tolerance: 0.00015,
+                highQuality: false,
+            });
+            return {
+                type: "Feature",
+                geometry: {
+                    type: simplified.geometry.type,
+                    coordinates: roundGeometryCoords(
+                        simplified.geometry.coordinates,
+                        1e4,
+                    ),
+                },
+                properties: {
+                    lines: String(f.properties?.LBEZEICHNUNG || "").trim(),
+                    type: String(f.properties?.LTYPTXT || "Straßenbahn").trim(),
+                    isWlb: String(f.properties?.LTYP || "") === "6",
+                },
+            };
+        })
+        .filter(Boolean);
+
+    const outPath = path.join(DATA_DIR, "vienna-tram-lines.geojson");
+    const fc = { type: "FeatureCollection", features };
+    fs.writeFileSync(outPath, JSON.stringify(fc));
+    console.log(
+        `Saved ${features.length} Vienna tram/WLB line segments to ${outPath} (${fs.statSync(outPath).size} bytes)`,
+    );
+}
+
+async function fetchViennaSBahnLines() {
+    const url =
+        "https://data.wien.gv.at/daten/geo?service=WFS&request=GetFeature&version=1.1.0&typeName=ogdwien:OEFFLINIENOGD&outputFormat=json&srsName=EPSG:4326&cql_filter=LTYP=%275%27";
+    const raw = await fetchJsonHttp1(url);
+    const features = (raw.features || [])
+        .map((f) => {
+            if (!f.geometry) return null;
+            const simplified = turf.simplify(f, {
+                tolerance: 0.0002,
+                highQuality: false,
+            });
+            return {
+                type: "Feature",
+                geometry: {
+                    type: simplified.geometry.type,
+                    coordinates: roundGeometryCoords(
+                        simplified.geometry.coordinates,
+                        1e4,
+                    ),
+                },
+                properties: {
+                    lines: String(f.properties?.LBEZEICHNUNG || "").trim(),
+                    type: String(f.properties?.LTYPTXT || "Zug / S-Bahn").trim(),
+                },
+            };
+        })
+        .filter(Boolean);
+
+    const outPath = path.join(DATA_DIR, "vienna-sbahn-lines.geojson");
+    const fc = { type: "FeatureCollection", features };
+    fs.writeFileSync(outPath, JSON.stringify(fc));
+    console.log(
+        `Saved ${features.length} Vienna S-Bahn line segments to ${outPath} (${fs.statSync(outPath).size} bytes)`,
+    );
+}
+
 async function main() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const linesFc = await fetchViennaUBahnLines();
     await fetchViennaUBahnStations(linesFc);
+    await fetchViennaTramLines();
+    await fetchViennaSBahnLines();
     await fetchAustriaRailStations();
 }
 

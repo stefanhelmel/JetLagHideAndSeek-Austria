@@ -6,6 +6,7 @@ import {
     BookOpen,
     Camera,
     Clock,
+    Compass,
     Crosshair,
     Dices,
     Layers,
@@ -37,16 +38,13 @@ import {
 import {
     AUSTRIA_PRESETS,
     findNearestBundledStation,
-    getAssetUrl,
     getLocationBadgeAt,
     type HiderAnchorStation,
     isPointInAustriaBbox,
     searchBundledStations,
 } from "@/lib/austria-data";
 import {
-    addQuestion,
     applyRegionPreset,
-    autoReplyInRoom,
     followMe,
     gameControlModalOpen,
     gamePreset,
@@ -61,11 +59,13 @@ import {
     pendingIncomingQuestions,
     pickingHiderSpot,
     playerRole,
-    quickStartDismissed,
     quickThermoStart,
     rulesDiceModalOpen,
     showDistrictOverlay,
+    showSBahnOverlay,
+    showTramOverlay,
     showTransitOverlay,
+    showTutorial,
 } from "@/lib/context";
 import { cardMode, hiderDeckState, playPowerupCard } from "@/lib/deck";
 import {
@@ -73,14 +73,12 @@ import {
     gameSession,
     getCurrentHiderTeam,
     getCurrentRunMs,
-    recordLocalQuestionAsked,
     setGameSizeRule,
     useGameTimers,
 } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
     answerPhotoQuestion,
-    askQuestionInRoom,
     broadcastGameSessionSync,
     compressImageToDataUrl,
     dismissIncomingQuestion,
@@ -89,8 +87,12 @@ import {
     sendHiderAnswer,
     vetoActiveQuestion,
 } from "@/lib/room";
-import { GAME_SIZE_CONFIG, type GameSize } from "@/lib/rules";
-import { questionSchema } from "@/maps/schema";
+import {
+    GAME_SIZE_CONFIG,
+    type GameSize,
+    isQuestionAvailableForSize,
+    OFFICIAL_QUESTIONS,
+} from "@/lib/rules";
 
 function describeQuestionShort(q: any, isDe: boolean): string {
     if (!q) return isDe ? "Frage" : "Question";
@@ -128,15 +130,15 @@ export const GameHud = () => {
     const $room = useStore(roomState);
     const $districtOverlay = useStore(showDistrictOverlay);
     const $transitOverlay = useStore(showTransitOverlay);
+    const $sbahnOverlay = useStore(showSBahnOverlay);
+    const $tramOverlay = useStore(showTramOverlay);
     const $gps = useStore(myGpsLocation);
     const $gpsOn = useStore(gpsTrackingEnabled);
     const $hider = useStore(hiderMode);
     const $anchorStation = useStore(hiderAnchorStation);
-    const $quickDismissed = useStore(quickStartDismissed);
     const $pickingHider = useStore(pickingHiderSpot);
     const $thermoStart = useStore(quickThermoStart);
     const $pending = useStore(pendingIncomingQuestions);
-    const $autoReply = useStore(autoReplyInRoom);
     const $session = useStore(gameSession);
     const $deckState = useStore(hiderDeckState);
     const $cardMode = useStore(cardMode);
@@ -148,10 +150,14 @@ export const GameHud = () => {
     const isDe = lang === "de";
 
     const currentHiderTeam = getCurrentHiderTeam($session);
-    const phaseBlocksQuestions =
-        $session.phase === "hiding_period" || $session.phase === "moving";
+    const availableQuestionCount = OFFICIAL_QUESTIONS.filter(
+        (q) =>
+            (q.category !== "tentacles" ||
+                GAME_SIZE_CONFIG[$session.gameSize].tentaclesAllowed) &&
+            isQuestionAvailableForSize(q, $session.gameSize),
+    ).length;
 
-    const [radiusPopoverOpen, setRadiusPopoverOpen] = useState(false);
+    const [layersPopoverOpen, setLayersPopoverOpen] = useState(false);
     const [stationPickerOpen, setStationPickerOpen] = useState(false);
     const [stationQuery, setStationQuery] = useState("");
     const [stationResults, setStationResults] = useState<HiderAnchorStation[]>(
@@ -172,9 +178,6 @@ export const GameHud = () => {
 
     const vetoCard = $deckState.hand.find((c) => c.defId === "veto");
     const randomizeCard = $deckState.hand.find((c) => c.defId === "randomize");
-
-    const quickRadarOptions =
-        $preset === "austria" ? [5, 10, 15, 40, 80] : [0.5, 1, 2, 5, 10];
 
     useEffect(() => {
         if (!$gps) {
@@ -292,122 +295,6 @@ export const GameHud = () => {
         void broadcastGameSessionSync();
     };
 
-    const submitOrAddQuestion = async (
-        rawQuestion: unknown,
-        meta?: {
-            catalogId?: string;
-            category?: "matching" | "radar";
-            titleDe?: string;
-            titleEn?: string;
-        },
-    ) => {
-        if ($session.phase === "hiding_period") {
-            toast.warn(
-                isDe
-                    ? "Versteckzeit läuft noch! Fragen erst nach Start der Suche erlaubt."
-                    : "Hiding period still active! Wait until seeking starts.",
-            );
-            return;
-        }
-        if ($session.phase === "moving") {
-            toast.warn(
-                isDe
-                    ? "Move-Phase aktiv! Während der Verstecker umzieht, sind keine Fragen erlaubt."
-                    : "Move phase active! Cannot ask questions while hider relocates.",
-            );
-            return;
-        }
-        const parsed = questionSchema.parse(rawQuestion);
-        if ($room.connected && $role === "seeker") {
-            await askQuestionInRoom(parsed, meta);
-        } else {
-            addQuestion(parsed);
-            if (meta?.catalogId && meta?.category) {
-                const { askCount } = recordLocalQuestionAsked({
-                    catalogId: meta.catalogId,
-                    category: meta.category,
-                    titleDe: meta.titleDe || parsed.id,
-                    titleEn: meta.titleEn || parsed.id,
-                });
-                if (askCount > 1) {
-                    toast.warn(
-                        isDe
-                            ? `⚠️ Wiederholungsfrage (${askCount}× Preis)!`
-                            : `⚠️ Re-asked question (${askCount}× cost)!`,
-                    );
-                }
-            }
-        }
-    };
-
-    const handleQuickDistrict = async () => {
-        const coords = getQueryCoords();
-        if (!coords) return;
-        if ($preset === "austria") {
-            await submitOrAddQuestion(
-                {
-                    id: "matching",
-                    data: {
-                        type: "zone",
-                        lat: coords.lat,
-                        lng: coords.lng,
-                        cat: { adminLevel: 4 },
-                        same: true,
-                    },
-                },
-                {
-                    catalogId: "match-admin-1",
-                    category: "matching",
-                    titleDe: "1. Verwaltungsebene (Bundesland)",
-                    titleEn: "1st Admin Division (Bundesland)",
-                },
-            );
-        } else {
-            await submitOrAddQuestion(
-                {
-                    id: "matching",
-                    data: {
-                        type: "vienna-district",
-                        lat: coords.lat,
-                        lng: coords.lng,
-                        same: true,
-                    },
-                },
-                {
-                    catalogId: "match-admin-4",
-                    category: "matching",
-                    titleDe: "4. Verwaltungsebene (Wiener Gemeindebezirk)",
-                    titleEn: "4th Admin Division (Vienna District)",
-                },
-            );
-        }
-    };
-
-    const handleQuickRadar = async (km: number) => {
-        const coords = getQueryCoords();
-        if (!coords) return;
-        setRadiusPopoverOpen(false);
-        const label = km < 1 ? `Radar ${km * 1000} m` : `Radar ${km} km`;
-        await submitOrAddQuestion(
-            {
-                id: "radius",
-                data: {
-                    lat: coords.lat,
-                    lng: coords.lng,
-                    radius: km,
-                    unit: "kilometers",
-                    within: true,
-                },
-            },
-            {
-                catalogId: `radar-${km === 0.5 ? "500m" : `${km}km`}`,
-                category: "radar",
-                titleDe: label,
-                titleEn: label,
-            },
-        );
-    };
-
     const handleLockHiderGps = () => {
         if ($gps) {
             hiderMode.set({
@@ -522,64 +409,72 @@ export const GameHud = () => {
             {/* Single Clean Top Game Bar */}
             <div className="flex flex-col items-center gap-1.5 px-10 pt-1">
                 <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-white shadow-lg backdrop-blur">
-                    <div className="flex items-center rounded-full bg-slate-800 p-0.5">
-                        <button
-                            type="button"
-                            onClick={() => handleSwitchPreset("vienna")}
-                            className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                                $preset === "vienna"
-                                    ? "bg-blue-600 text-white"
-                                    : "text-slate-300 hover:text-white"
-                            }`}
-                        >
-                            {t.presetVienna}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleSwitchPreset("austria")}
-                            className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                                $preset === "austria"
-                                    ? "bg-blue-600 text-white"
-                                    : "text-slate-300 hover:text-white"
-                            }`}
-                        >
-                            {t.presetAustria}
-                        </button>
-                    </div>
-
-                    {/* Direct 1-Tap S | M | L Game Size Switcher */}
                     <div
-                        className="flex items-center rounded-full bg-slate-800 p-0.5"
-                        title={
-                            isDe
-                                ? "Spielgröße wählen (Klein / Mittel / Groß)"
-                                : "Select game size (Small / Medium / Large)"
-                        }
+                        data-tutorial-id="region-size-bar"
+                        className="flex items-center gap-1"
                     >
-                        {(["small", "medium", "large"] as GameSize[]).map(
-                            (sz) => {
-                                const c = GAME_SIZE_CONFIG[sz];
-                                const active = $session.gameSize === sz;
-                                return (
-                                    <button
-                                        key={sz}
-                                        type="button"
-                                        onClick={() => handleSwitchGameSize(sz)}
-                                        className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold transition ${
-                                            active
-                                                ? "bg-amber-500 text-slate-950"
-                                                : "text-slate-300 hover:text-white"
-                                        }`}
-                                    >
-                                        {c.shortLabel}
-                                    </button>
-                                );
-                            },
-                        )}
+                        <div className="flex items-center rounded-full bg-slate-800 p-0.5">
+                            <button
+                                type="button"
+                                onClick={() => handleSwitchPreset("vienna")}
+                                className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                                    $preset === "vienna"
+                                        ? "bg-blue-600 text-white"
+                                        : "text-slate-300 hover:text-white"
+                                }`}
+                            >
+                                {t.presetVienna}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleSwitchPreset("austria")}
+                                className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                                    $preset === "austria"
+                                        ? "bg-blue-600 text-white"
+                                        : "text-slate-300 hover:text-white"
+                                }`}
+                            >
+                                {t.presetAustria}
+                            </button>
+                        </div>
+
+                        {/* Direct 1-Tap S | M | L Game Size Switcher */}
+                        <div
+                            className="flex items-center rounded-full bg-slate-800 p-0.5"
+                            title={
+                                isDe
+                                    ? "Spielgröße wählen (Klein / Mittel / Groß)"
+                                    : "Select game size (Small / Medium / Large)"
+                            }
+                        >
+                            {(["small", "medium", "large"] as GameSize[]).map(
+                                (sz) => {
+                                    const c = GAME_SIZE_CONFIG[sz];
+                                    const active = $session.gameSize === sz;
+                                    return (
+                                        <button
+                                            key={sz}
+                                            type="button"
+                                            onClick={() =>
+                                                handleSwitchGameSize(sz)
+                                            }
+                                            className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                                active
+                                                    ? "bg-amber-500 text-slate-950"
+                                                    : "text-slate-300 hover:text-white"
+                                            }`}
+                                        >
+                                            {c.shortLabel}
+                                        </button>
+                                    );
+                                },
+                            )}
+                        </div>
                     </div>
 
                     <button
                         type="button"
+                        data-tutorial-id="timer-teams-btn"
                         onClick={() => gameControlModalOpen.set(true)}
                         className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-mono font-semibold transition ${
                             $session.phase === "endgame"
@@ -592,8 +487,8 @@ export const GameHud = () => {
                         }`}
                         title={
                             isDe
-                                ? `Runde & Timer · Verstecker: ${currentHiderTeam?.name || "Team 1"}`
-                                : `Round & Timers · Hider: ${currentHiderTeam?.name || "Team 1"}`
+                                ? `Teams & Timer · Verstecker: ${currentHiderTeam?.name || "Team 1"}`
+                                : `Teams & Timers · Hider: ${currentHiderTeam?.name || "Team 1"}`
                         }
                     >
                         <Timer className="h-3.5 w-3.5" />
@@ -602,6 +497,7 @@ export const GameHud = () => {
 
                     <button
                         type="button"
+                        data-tutorial-id="live-room-btn"
                         onClick={() => liveRoomModalOpen.set(true)}
                         className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
                             $room.connected
@@ -624,18 +520,21 @@ export const GameHud = () => {
 
                     <button
                         type="button"
-                        onClick={() =>
-                            showDistrictOverlay.set(!$districtOverlay)
-                        }
+                        data-tutorial-id="map-layers-btn"
+                        onClick={() => setLayersPopoverOpen(!layersPopoverOpen)}
                         className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                            $districtOverlay
+                            layersPopoverOpen ||
+                            $districtOverlay ||
+                            $transitOverlay ||
+                            $sbahnOverlay ||
+                            $tramOverlay
                                 ? "bg-indigo-600 text-white"
                                 : "bg-slate-800 text-slate-300"
                         }`}
                         title={
-                            $preset === "austria"
-                                ? t.statesToggle
-                                : t.districtsToggle
+                            isDe
+                                ? "Karten-Ebenen (Bezirke, U-Bahn, S-Bahn, Bim)"
+                                : "Map Layers (Districts, U-Bahn, S-Bahn, Tram)"
                         }
                     >
                         <Layers className="h-3.5 w-3.5" />
@@ -643,23 +542,7 @@ export const GameHud = () => {
 
                     <button
                         type="button"
-                        onClick={() => showTransitOverlay.set(!$transitOverlay)}
-                        className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                            $transitOverlay
-                                ? "bg-red-600 text-white"
-                                : "bg-slate-800 text-slate-300 hover:text-white"
-                        }`}
-                        title={
-                            isDe
-                                ? "Wiener U-Bahn Linien (U1–U6)"
-                                : "Vienna U-Bahn Lines (U1–U6)"
-                        }
-                    >
-                        <TrainFront className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                        type="button"
+                        data-tutorial-id="gps-btn"
                         onClick={toggleGps}
                         className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
                             $gpsOn
@@ -680,51 +563,67 @@ export const GameHud = () => {
                     </button>
                 </div>
 
-                {/* Compact Quick-Start Banner in Setup Phase */}
-                {$session.phase === "setup" && !$quickDismissed && (
-                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur">
-                        <span className="font-medium">
+                {/* Consolidated Map Layers Popover */}
+                {layersPopoverOpen && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/95 px-2.5 py-1.5 text-xs text-white shadow-xl backdrop-blur">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                showDistrictOverlay.set(!$districtOverlay)
+                            }
+                            className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                                $districtOverlay
+                                    ? "bg-indigo-600 text-white"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
+                        >
                             {$preset === "austria"
                                 ? isDe
-                                    ? "Österreich"
-                                    : "Austria"
+                                    ? "Bundesländer"
+                                    : "States"
                                 : isDe
-                                  ? "Wien"
-                                  : "Vienna"}{" "}
-                            · <b>{sizeCfg.shortLabel}</b> ({sizeCfg.hidingPeriodMin}
-                            m / {sizeCfg.hidingZoneRadiusMeters}m)
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => liveRoomModalOpen.set(true)}
-                            className="rounded-md bg-emerald-600/90 px-2 py-0.5 font-semibold text-white hover:bg-emerald-600"
-                        >
-                            1. {isDe ? "Raum teilen (QR)" : "Share Room"}
+                                  ? "Bezirke (1.–23.)"
+                                  : "Districts (1–23)"}
                         </button>
                         <button
                             type="button"
-                            onClick={() => gameControlModalOpen.set(true)}
-                            className="rounded-md bg-blue-600/90 px-2 py-0.5 font-semibold text-white hover:bg-blue-600"
+                            onClick={() =>
+                                showTransitOverlay.set(!$transitOverlay)
+                            }
+                            className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                                $transitOverlay
+                                    ? "bg-red-600 text-white"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
                         >
-                            2. {isDe ? "Runde starten" : "Start Round"}
+                            U-Bahn (U1–U6)
                         </button>
-                        <a
-                            href={getAssetUrl("manual")}
-                            className="rounded-md bg-slate-800 px-2 py-0.5 font-medium text-amber-300 hover:bg-slate-700"
-                        >
-                            📘 {isDe ? "Handbuch" : "Manual"}
-                        </a>
-                        <a
-                            href={getAssetUrl("rules")}
-                            className="rounded-md bg-slate-800 px-2 py-0.5 font-medium text-sky-300 hover:bg-slate-700"
-                        >
-                            📖 {isDe ? "Regeln" : "Rules"}
-                        </a>
                         <button
                             type="button"
-                            onClick={() => quickStartDismissed.set(true)}
-                            className="ml-0.5 text-slate-400 hover:text-white"
-                            aria-label="Dismiss"
+                            onClick={() => showSBahnOverlay.set(!$sbahnOverlay)}
+                            className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                                $sbahnOverlay
+                                    ? "bg-sky-600 text-white"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
+                        >
+                            S-Bahn
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => showTramOverlay.set(!$tramOverlay)}
+                            className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                                $tramOverlay
+                                    ? "bg-rose-600 text-white"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
+                        >
+                            {isDe ? "Straßenbahn (Bim)" : "Tram (Bim)"}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setLayersPopoverOpen(false)}
+                            className="rounded-full p-0.5 text-slate-400 hover:text-white"
                         >
                             <X className="h-3.5 w-3.5" />
                         </button>
@@ -1065,41 +964,6 @@ export const GameHud = () => {
                     </div>
                 )}
 
-                {/* Radius Quick Chip Popover */}
-                {radiusPopoverOpen && $role !== "hider" && (
-                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/95 p-2 text-white shadow-xl backdrop-blur">
-                        {quickRadarOptions.map((km) => {
-                            const cid = `radar-${km === 0.5 ? "500m" : `${km}km`}`;
-                            const asked = $session.askedCounts[cid] ?? 0;
-                            return (
-                                <Button
-                                    key={km}
-                                    size="sm"
-                                    disabled={phaseBlocksQuestions}
-                                    variant="secondary"
-                                    className={`h-8 px-2.5 text-xs font-semibold ${
-                                        asked > 0
-                                            ? "border border-amber-500/80 text-amber-300"
-                                            : ""
-                                    }`}
-                                    onClick={() => void handleQuickRadar(km)}
-                                >
-                                    {km < 1 ? `${km * 1000} m` : `${km} km`}
-                                    {asked > 0 ? ` (${asked + 1}×)` : ""}
-                                </Button>
-                            );
-                        })}
-                        <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-8 px-2"
-                            onClick={() => setRadiusPopoverOpen(false)}
-                        >
-                            <X className="h-3.5 w-3.5" />
-                        </Button>
-                    </div>
-                )}
-
                 {/* Thermometer 2-step Bar */}
                 {$thermoStart && $role !== "hider" && (
                     <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-orange-500/70 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg">
@@ -1251,6 +1115,7 @@ export const GameHud = () => {
                     <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
                         <Button
                             size="sm"
+                            data-tutorial-id="hider-deck-btn"
                             className="relative h-8 gap-1 bg-emerald-600 px-2.5 text-xs font-semibold hover:bg-emerald-700"
                             onClick={() => hiderDeckModalOpen.set(true)}
                         >
@@ -1265,9 +1130,8 @@ export const GameHud = () => {
                         </Button>
                         <Button
                             size="sm"
-                            variant={
-                                $anchorStation ? "secondary" : "outline"
-                            }
+                            data-tutorial-id="hider-station-btn"
+                            variant={$anchorStation ? "secondary" : "outline"}
                             className={`h-8 gap-1 px-2 text-xs ${
                                 $anchorStation
                                     ? "border-amber-500/70 text-amber-300"
@@ -1284,15 +1148,12 @@ export const GameHud = () => {
                         >
                             <TrainFront className="h-3.5 w-3.5" />
                             <span className="max-w-[110px] truncate">
-                                {$anchorStation
-                                    ? $anchorStation.name
-                                    : isDe
-                                      ? "Station"
-                                      : "Station"}
+                                {$anchorStation ? $anchorStation.name : "Station"}
                             </span>
                         </Button>
                         <Button
                             size="sm"
+                            data-tutorial-id="hider-lock-btn"
                             variant={$hider !== false ? "secondary" : "default"}
                             className="h-8 gap-1 px-2.5 text-xs"
                             onClick={handleLockHiderGps}
@@ -1328,17 +1189,6 @@ export const GameHud = () => {
                         >
                             <MapPin className="h-3.5 w-3.5" />
                         </Button>
-                        <button
-                            type="button"
-                            onClick={() => autoReplyInRoom.set(!$autoReply)}
-                            className={`h-8 rounded-lg px-2 text-xs font-medium transition ${
-                                $autoReply
-                                    ? "bg-blue-600 text-white"
-                                    : "bg-slate-800 text-slate-300"
-                            }`}
-                        >
-                            Auto: {$autoReply ? "ON" : "OFF"}
-                        </button>
                         <Button
                             size="sm"
                             variant="secondary"
@@ -1347,6 +1197,15 @@ export const GameHud = () => {
                             title={isDe ? "Regeln & Würfel" : "Rules & Dice"}
                         >
                             <Dices className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1 px-2 text-xs"
+                            onClick={() => showTutorial.set(true)}
+                            title="Guide"
+                        >
+                            <Compass className="h-3.5 w-3.5" />
                         </Button>
                     </div>
                 ) : (
@@ -1362,33 +1221,16 @@ export const GameHud = () => {
                         )}
                         <Button
                             size="sm"
-                            className="h-8 gap-1 bg-blue-600 px-2.5 text-xs font-semibold hover:bg-blue-700"
+                            data-tutorial-id="ask-question-btn"
+                            className="h-8 gap-1.5 bg-blue-600 px-3 text-xs font-semibold hover:bg-blue-700"
                             onClick={() => investigationModalOpen.set(true)}
                         >
                             <BookOpen className="h-3.5 w-3.5" />
-                            <span>{isDe ? "Fragen (80)" : "Book (80)"}</span>
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-8 gap-1 px-2.5 text-xs font-medium"
-                            onClick={() => void handleQuickDistrict()}
-                        >
-                            <MapPin className="h-3.5 w-3.5" />
-                            {$preset === "austria"
-                                ? t.quickState
-                                : t.quickDistrict}
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant={radiusPopoverOpen ? "default" : "secondary"}
-                            className="h-8 gap-1 px-2.5 text-xs font-medium"
-                            onClick={() =>
-                                setRadiusPopoverOpen(!radiusPopoverOpen)
-                            }
-                        >
-                            <Crosshair className="h-3.5 w-3.5" />
-                            <span>Radar</span>
+                            <span>
+                                {isDe
+                                    ? `Frage stellen (${availableQuestionCount})`
+                                    : `Ask Question (${availableQuestionCount})`}
+                            </span>
                         </Button>
                         <Button
                             size="sm"
@@ -1401,93 +1243,16 @@ export const GameHud = () => {
                                 {isDe ? "Regeln" : "Rules"}
                             </span>
                         </Button>
-                    </div>
-                )}
-
-                {/* Hiding Period / Move Phase Persistent Countdown Banner */}
-                {$session.phase === "hiding_period" &&
-                    $session.hidingPeriodEndsAt && (
-                        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-indigo-500/80 bg-indigo-950/95 px-3 py-1.5 text-xs text-indigo-100 shadow-lg backdrop-blur">
-                            <Clock className="h-4 w-4 text-indigo-300 animate-pulse" />
-                            <span>
-                                {$role === "hider"
-                                    ? isDe
-                                        ? `Versteckzeit (${currentHiderTeam?.name || "Hider"}): ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Zu deiner Station fahren & GPS sperren!`
-                                        : `Hiding Period (${currentHiderTeam?.name || "Hider"}): ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Head to station & lock GPS!`
-                                    : isDe
-                                      ? `Versteckzeit: ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Am Start warten! Fragen gesperrt.`
-                                      : `Hiding Period: ${formatDurationMs(Math.max(0, $session.hidingPeriodEndsAt - now))} — Wait at start! Questions locked.`}
-                            </span>
-                        </div>
-                    )}
-
-                {$session.phase === "moving" && $session.moveEndsAt && (
-                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-500/80 bg-amber-950/95 px-3 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur">
-                        <TrainFront className="h-4 w-4 text-amber-300 animate-pulse" />
-                        <span>
-                            {isDe
-                                ? `MOVE (${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}): Verstecker wechselt Station (war bei ${$session.lastMoveStationName || "?"}) — Sucher anhalten!`
-                                : `MOVE (${formatDurationMs(Math.max(0, $session.moveEndsAt - now))}): Hider relocating (was at ${$session.lastMoveStationName || "?"}) — Seekers pause!`}
-                        </span>
-                    </div>
-                )}
-
-                {/* Live Event Alert Banner (Curse, Veto, Randomize, Move, Phase, Question) */}
-                {$activeAlert && (
-                    <div
-                        className={`pointer-events-auto w-full max-w-md rounded-xl border-2 p-2.5 text-xs shadow-2xl backdrop-blur ${
-                            $activeAlert.kind === "curse"
-                                ? "border-rose-500 bg-rose-950/95 text-rose-100"
-                                : $activeAlert.kind === "veto" ||
-                                    $activeAlert.kind === "randomize"
-                                  ? "border-amber-500 bg-amber-950/95 text-amber-100"
-                                  : $activeAlert.kind === "move"
-                                    ? "border-orange-500 bg-orange-950/95 text-orange-100"
-                                    : $activeAlert.kind === "phase"
-                                      ? "border-emerald-500 bg-emerald-950/95 text-emerald-100"
-                                      : "border-sky-500 bg-slate-900/95 text-sky-100"
-                        }`}
-                    >
-                        <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-start gap-2">
-                                <BellRing className="h-4 w-4 shrink-0 mt-0.5 animate-bounce" />
-                                <div className="space-y-0.5">
-                                    <div className="font-bold text-sm">
-                                        {isDe
-                                            ? $activeAlert.titleDe
-                                            : $activeAlert.titleEn}
-                                    </div>
-                                    <p className="opacity-90 leading-snug">
-                                        {isDe
-                                            ? $activeAlert.messageDe
-                                            : $activeAlert.messageEn}
-                                    </p>
-                                </div>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        alertSoundEnabled.set(!$soundOn)
-                                    }
-                                    className="rounded p-1 hover:bg-white/10"
-                                    title={isDe ? "Ton an/aus" : "Mute/Unmute"}
-                                >
-                                    {$soundOn ? (
-                                        <Volume2 className="h-3.5 w-3.5" />
-                                    ) : (
-                                        <VolumeX className="h-3.5 w-3.5" />
-                                    )}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => dismissGameAlert()}
-                                    className="rounded bg-white/15 px-2 py-0.5 font-semibold hover:bg-white/25"
-                                >
-                                    OK
-                                </button>
-                            </div>
-                        </div>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1 px-2.5 text-xs font-medium"
+                            onClick={() => showTutorial.set(true)}
+                            title="Guide"
+                        >
+                            <Compass className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">Guide</span>
+                        </Button>
                     </div>
                 )}
             </div>

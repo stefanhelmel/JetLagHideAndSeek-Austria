@@ -13,7 +13,6 @@ import {
 import { getAssetUrl } from "@/lib/austria-data";
 import {
     additionalMapGeoLocations,
-    allowGooglePlusCodes,
     alwaysUsePastebin,
     animateMapMovements,
     autoSave,
@@ -27,9 +26,7 @@ import {
     disabledStations,
     displayHidingZonesOptions,
     followMe,
-    hiderMode,
     hidingRadius,
-    hidingRadiusUnits,
     hidingZone,
     includeDefaultStations,
     leafletMapContext,
@@ -42,10 +39,8 @@ import {
     planningModeEnabled,
     polyGeoJSON,
     questions,
-    save,
     showTutorial,
     thunderforestApiKey,
-    triggerLocalRefresh,
     useCustomStations,
 } from "@/lib/context";
 import {
@@ -59,7 +54,6 @@ import {
 import { OVERPASS_HOSTS } from "@/maps/api/constants";
 import { questionsSchema } from "@/maps/schema";
 
-import { LatitudeLongitude } from "./LatLngPicker";
 import { PlacePicker } from "./PlacePicker";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -67,11 +61,6 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Select } from "./ui/select";
 import { Separator } from "./ui/separator";
-import {
-    SidebarMenu,
-    SidebarMenuButton,
-    SidebarMenuItem,
-} from "./ui/sidebar-l";
 import { UnitSelect } from "./UnitSelect";
 
 const HIDING_ZONE_URL_PARAM = "hz";
@@ -80,13 +69,10 @@ const PASTEBIN_URL_PARAM = "pb";
 const FETCH_URL_PARAM = "url";
 
 export const OptionDrawers = ({ className }: { className?: string }) => {
-    useStore(triggerLocalRefresh);
     const $defaultCustomQuestions = useStore(defaultCustomQuestions);
-    const $allowGooglePlusCodes = useStore(allowGooglePlusCodes);
     const $defaultUnit = useStore(defaultUnit);
     const $animateMapMovements = useStore(animateMapMovements);
     const $autoZoom = useStore(autoZoom);
-    const $hiderMode = useStore(hiderMode);
     const $autoSave = useStore(autoSave);
     const $hidingZone = useStore(hidingZone);
     const $planningMode = useStore(planningModeEnabled);
@@ -98,25 +84,8 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
     const $customInitPref = useStore(customInitPreference);
     const $overpassHost = useStore(overpassHost);
     const $overpassCustomHost = useStore(overpassCustomHost);
-    const lastDefaultUnit = useRef($defaultUnit);
-    const hasSyncedInitialUnit = useRef(false);
     const [isOptionsOpen, setOptionsOpen] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
-
-    useEffect(() => {
-        const currentDefault = $defaultUnit;
-
-        if (!hasSyncedInitialUnit.current) {
-            hasSyncedInitialUnit.current = true;
-            if (hidingRadiusUnits.get() !== currentDefault) {
-                hidingRadiusUnits.set(currentDefault);
-            }
-        } else if (lastDefaultUnit.current !== currentDefault) {
-            hidingRadiusUnits.set(currentDefault);
-        }
-
-        lastDefaultUnit.current = currentDefault;
-    }, [$defaultUnit]);
 
     useEffect(() => {
         const params = new URL(window.location.toString()).searchParams;
@@ -466,435 +435,328 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                 <DrawerContent>
                     <div className="flex flex-col items-center gap-4 mb-4">
                         <DrawerHeader>
-                            <DrawerTitle className="text-3xl font-semibold font-poppins">
-                                Options &amp; Tools
+                            <DrawerTitle className="text-2xl font-semibold font-poppins">
+                                Optionen &amp; Karte
                             </DrawerTitle>
                         </DrawerHeader>
-                        <div className="overflow-y-scroll max-h-[55vh] flex flex-col items-center gap-4 max-w-[1000px] px-6 sm:px-12">
-                            <div className="w-full max-w-md flex flex-col items-center gap-2">
-                                <Label>Custom Region / Place Search</Label>
-                                <PlacePicker className="w-full" />
-                            </div>
-                            <Separator className="bg-slate-300 w-[280px]" />
+                        <div className="overflow-y-auto max-h-[65vh] w-full max-w-[680px] flex flex-col items-center gap-4 px-5 pb-4">
                             <div className="flex flex-wrap justify-center gap-2">
-                                <Button size="sm" onClick={saveToFile}>
+                                <Button
+                                    size="sm"
+                                    className="bg-blue-600 hover:bg-blue-700"
+                                    onClick={() => {
+                                        setOptionsOpen(false);
+                                        showTutorial.set(true);
+                                    }}
+                                >
+                                    Guide (Sucher / Verstecker)
+                                </Button>
+                                <a
+                                    href={getAssetUrl("manual")}
+                                    className="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                                >
+                                    📘 Handbuch
+                                </a>
+                                <a
+                                    href={getAssetUrl("rules")}
+                                    className="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                                >
+                                    📖 Regelbuch
+                                </a>
+                            </div>
+
+                            <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
+                                <Label>Kartenstil / Base Map Style</Label>
+                                <Select
+                                    trigger="Base map style"
+                                    options={{
+                                        voyager: "CARTO Voyager",
+                                        basemap_at: "basemap.at (Österreich)",
+                                        light: "CARTO Light",
+                                        dark: "CARTO Dark",
+                                        transport: "Thunderforest Transport",
+                                        neighbourhood:
+                                            "Thunderforest Neighbourhood",
+                                        osmcarto: "OpenStreetMap Carto",
+                                    }}
+                                    value={$baseTileLayer}
+                                    onValueChange={(v) =>
+                                        baseTileLayer.set(v as any)
+                                    }
+                                />
+                            </div>
+
+                            <div className="flex flex-wrap justify-center gap-2">
+                                <Button size="sm" variant="secondary" onClick={saveToFile}>
                                     Save File
                                 </Button>
                                 <Button
                                     size="sm"
+                                    variant="secondary"
                                     onClick={() =>
                                         fileInputRef.current?.click()
                                     }
                                 >
                                     Load File
                                 </Button>
-                                <Button size="sm" onClick={shareSnapshotUrl}>
+                                <Button size="sm" variant="secondary" onClick={shareSnapshotUrl}>
                                     Share URL
                                 </Button>
                                 <Button
                                     size="sm"
-                                    className="bg-emerald-600 hover:bg-emerald-700"
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
                                     onClick={shareWhatsApp}
                                 >
                                     WhatsApp
                                 </Button>
-                                <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                        setOptionsOpen(false);
-                                        showTutorial.set(true);
-                                    }}
-                                >
-                                    Tutorial
-                                </Button>
-                                <a
-                                    href={getAssetUrl("manual")}
-                                    className="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
-                                >
-                                    Handbuch / Manual
-                                </a>
-                                <a
-                                    href={getAssetUrl("rules")}
-                                    className="inline-flex items-center rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
-                                >
-                                    Regelbuch / Rules
-                                </a>
                             </div>
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <div className="flex flex-row max-[330px]:flex-col gap-4">
-                                <Button
-                                    onClick={() => {
-                                        if (!navigator || !navigator.clipboard)
-                                            return toast.error(
-                                                "Clipboard not supported",
-                                            );
-                                        navigator.clipboard.writeText(
-                                            JSON.stringify($hidingZone),
-                                        );
-                                        toast.success(
-                                            "Hiding zone copied successfully",
-                                            {
-                                                autoClose: 2000,
-                                            },
-                                        );
-                                    }}
-                                >
-                                    Copy Hiding Zone
-                                </Button>
-                                <Button
-                                    onClick={() => {
-                                        if (!navigator || !navigator.clipboard)
-                                            return toast.error(
-                                                "Clipboard not supported",
-                                            );
-                                        navigator.clipboard
-                                            .readText()
-                                            .then(loadHidingZone);
-                                    }}
-                                >
-                                    Paste Hiding Zone
-                                </Button>
-                            </div>
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <Label>Default Unit</Label>
-                            <UnitSelect
-                                unit={$defaultUnit}
-                                onChange={defaultUnit.set}
-                            />
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <Label>New Custom Question Defaults</Label>
-                            <Select
-                                trigger="New custom default"
-                                options={{
-                                    ask: "Ask each time",
-                                    blank: "Start blank",
-                                    prefill: "Copy from current",
-                                }}
-                                value={$customInitPref}
-                                onValueChange={(v) =>
-                                    customInitPreference.set(v as any)
-                                }
-                            />
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <Label>Base map style</Label>
-                            <Select
-                                trigger="Base map style"
-                                options={{
-                                    voyager: "CARTO Voyager",
-                                    basemap_at: "basemap.at (Österreich)",
-                                    light: "CARTO Light",
-                                    dark: "CARTO Dark",
-                                    transport: "Thunderforest Transport",
-                                    neighbourhood:
-                                        "Thunderforest Neighbourhood",
-                                    osmcarto: "OpenStreetMap Carto",
-                                }}
-                                value={$baseTileLayer}
-                                onValueChange={(v) =>
-                                    baseTileLayer.set(v as any)
-                                }
-                            />
-                            <div className="flex flex-col items-center gap-2">
-                                <Label>Thunderforest API Key</Label>
-                                <Input
-                                    type="text"
-                                    value={$thunderforestApiKey}
-                                    id="thunderforestApiKey"
-                                    onChange={(e) =>
-                                        thunderforestApiKey.set(e.target.value)
-                                    }
-                                    placeholder="Enter your Thunderforest API key"
-                                />
-                                <p className="text-xs text-gray-500">
-                                    Needed for Thunderforest map styles. Create
-                                    a key{" "}
-                                    <a
-                                        href="https://manage.thunderforest.com/users/sign_up?price=hobby-project-usd"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-blue-500 cursor-pointer"
-                                    >
-                                        here.
-                                    </a>{" "}
-                                    Don&apos;t worry, it&apos;s free.
-                                </p>
-                            </div>
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <div className="flex flex-col items-center gap-2">
-                                <Label>Pastebin API Key</Label>
-                                <Input
-                                    type="text"
-                                    value={$pastebinApiKey}
-                                    id="pastebinApiKey"
-                                    onChange={(e) =>
-                                        pastebinApiKey.set(e.target.value)
-                                    }
-                                    placeholder="Enter your Pastebin API key"
-                                />
-                                <p className="text-xs text-gray-500">
-                                    Optional. If set, large game data will be
-                                    shared via Pastebin URL; otherwise it falls
-                                    back to a JSON file download. Create a key{" "}
-                                    <a
-                                        href="https://pastebin.com/doc_api"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-blue-500 cursor-pointer"
-                                    >
-                                        here
-                                    </a>
-                                    .
-                                </p>
-                            </div>
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <Label>Overpass API Host</Label>
-                            <Select
-                                trigger="Overpass API host"
-                                options={{
-                                    ...Object.fromEntries(
-                                        Object.entries(OVERPASS_HOSTS).map(
-                                            ([label, url]) => [url, label],
-                                        ),
-                                    ),
-                                    custom: "Custom URL",
-                                }}
-                                value={$overpassHost}
-                                onValueChange={(v) =>
-                                    overpassHost.set(v as any)
-                                }
-                            />
-                            {$overpassHost === "custom" && (
-                                <div className="flex flex-col items-center gap-2 w-full">
-                                    <Input
-                                        type="text"
-                                        value={$overpassCustomHost}
-                                        onChange={(e) =>
-                                            overpassCustomHost.set(
-                                                e.target.value,
+
+                            <div className="flex flex-wrap justify-center gap-4 text-sm">
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                    <Checkbox
+                                        checked={$autoZoom}
+                                        onCheckedChange={() =>
+                                            autoZoom.set(!$autoZoom)
+                                        }
+                                    />
+                                    <span>Auto Zoom</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                    <Checkbox
+                                        checked={$followMe}
+                                        onCheckedChange={() =>
+                                            followMe.set(!$followMe)
+                                        }
+                                    />
+                                    <span>Follow Me (GPS)</span>
+                                </label>
+                                <label className="flex items-center gap-2 cursor-pointer">
+                                    <Checkbox
+                                        checked={$animateMapMovements}
+                                        onCheckedChange={() =>
+                                            animateMapMovements.set(
+                                                !$animateMapMovements,
                                             )
                                         }
-                                        placeholder="https://your-overpass-instance/api/interpreter"
                                     />
-                                </div>
-                            )}
-                            <p className="text-xs text-gray-500 text-center">
-                                {$overpassHost === "custom"
-                                    ? "The other hosts will be used as fallbacks if this one fails."
-                                    : "The remaining hosts will be tried as fallbacks if the selected one fails."}
-                            </p>
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <Label>Permanent Map Overlay</Label>
-                            <div className="flex flex-row max-[330px]:flex-col gap-4">
-                                <Button
-                                    onClick={() => permanentOverlay.set(null)}
-                                >
-                                    Remove
-                                </Button>
-                                <Button
-                                    onClick={async () => {
-                                        if (!navigator || !navigator.clipboard)
-                                            return toast.error(
-                                                "Clipboard not supported",
-                                            );
+                                    <span>Animate Map</span>
+                                </label>
+                            </div>
 
-                                        try {
-                                            const clipboard =
-                                                await navigator.clipboard.readText();
-                                            const geojson =
-                                                JSON.parse(clipboard);
-                                            permanentOverlay.set(geojson);
-                                        } catch (e) {
-                                            toast.error(
-                                                `Invalid GeoJSON overlay: ${e}`,
-                                            );
-                                        }
-                                    }}
-                                >
-                                    Paste GeoJSON
-                                </Button>
-                            </div>
-                            <Separator className="bg-slate-300 w-[280px]" />
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Animate map movements?
-                                </label>
-                                <Checkbox
-                                    checked={$animateMapMovements}
-                                    onCheckedChange={() => {
-                                        animateMapMovements.set(
-                                            !$animateMapMovements,
-                                        );
-                                    }}
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Force Pastebin for sharing?
-                                </label>
-                                <Checkbox
-                                    checked={$alwaysUsePastebin}
-                                    onCheckedChange={() =>
-                                        alwaysUsePastebin.set(
-                                            !$alwaysUsePastebin,
-                                        )
-                                    }
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Enable planning mode?
-                                </label>
-                                <Checkbox
-                                    checked={$planningMode}
-                                    onCheckedChange={() => {
-                                        if ($planningMode === true) {
-                                            const map = leafletMapContext.get();
+                            <Separator className="bg-slate-700 w-full max-w-sm" />
 
-                                            if (map) {
-                                                map.eachLayer((layer: any) => {
-                                                    if (
-                                                        layer.questionKey ||
-                                                        layer.questionKey === 0
-                                                    ) {
-                                                        map.removeLayer(layer);
-                                                    }
-                                                });
-                                            }
-                                        } else {
-                                            questions.set([...questions.get()]); // I think that this should always be auto-saved
-                                        }
-
-                                        planningModeEnabled.set(!$planningMode);
-                                    }}
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Auto save?
-                                </label>
-                                <Checkbox
-                                    checked={$autoSave}
-                                    onCheckedChange={() =>
-                                        autoSave.set(!$autoSave)
-                                    }
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Auto zoom?
-                                </label>
-                                <Checkbox
-                                    checked={$autoZoom}
-                                    onCheckedChange={() =>
-                                        autoZoom.set(!$autoZoom)
-                                    }
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Follow Me (GPS)?
-                                </label>
-                                <Checkbox
-                                    checked={$followMe}
-                                    onCheckedChange={() =>
-                                        followMe.set(!$followMe)
-                                    }
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Default to custom questions?
-                                </label>
-                                <Checkbox
-                                    checked={$defaultCustomQuestions}
-                                    onCheckedChange={() =>
-                                        defaultCustomQuestions.set(
-                                            !$defaultCustomQuestions,
-                                        )
-                                    }
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Allow Google Plus codes?
-                                </label>
-                                <Checkbox
-                                    checked={$allowGooglePlusCodes}
-                                    onCheckedChange={() =>
-                                        allowGooglePlusCodes.set(
-                                            !$allowGooglePlusCodes,
-                                        )
-                                    }
-                                />
-                            </div>
-                            <div className="flex flex-row items-center gap-2">
-                                <label className="text-2xl font-semibold font-poppins">
-                                    Hider mode?
-                                </label>
-                                <Checkbox
-                                    checked={!!$hiderMode}
-                                    onCheckedChange={() => {
-                                        if ($hiderMode === false) {
-                                            const $leafletMapContext =
-                                                leafletMapContext.get();
-
-                                            if ($leafletMapContext) {
-                                                const center =
-                                                    $leafletMapContext.getCenter();
-                                                hiderMode.set({
-                                                    latitude: center.lat,
-                                                    longitude: center.lng,
-                                                });
-                                            } else {
-                                                hiderMode.set({
-                                                    latitude: 0,
-                                                    longitude: 0,
-                                                });
-                                            }
-                                        } else {
-                                            hiderMode.set(false);
-                                        }
-                                    }}
-                                />
-                            </div>
-                            {$hiderMode !== false && (
-                                <SidebarMenu>
-                                    <LatitudeLongitude
-                                        latitude={$hiderMode.latitude}
-                                        longitude={$hiderMode.longitude}
-                                        inlineEdit
-                                        onChange={(latitude, longitude) => {
-                                            $hiderMode.latitude =
-                                                latitude ?? $hiderMode.latitude;
-                                            $hiderMode.longitude =
-                                                longitude ??
-                                                $hiderMode.longitude;
-
-                                            if ($autoSave) {
-                                                hiderMode.set({
-                                                    ...$hiderMode,
-                                                });
-                                            } else {
-                                                triggerLocalRefresh.set(
-                                                    Math.random(),
+                            <details className="w-full rounded-xl border border-slate-700/80 bg-slate-900/40 p-3 text-xs">
+                                <summary className="cursor-pointer font-semibold text-sm text-slate-200 select-none">
+                                    Erweiterte Optionen / Advanced Settings
+                                </summary>
+                                <div className="mt-4 flex flex-col items-center gap-4">
+                                    <div className="w-full max-w-md flex flex-col items-center gap-2">
+                                        <Label>Custom Region / Place Search</Label>
+                                        <PlacePicker className="w-full" />
+                                    </div>
+                                    <div className="flex flex-wrap justify-center gap-2">
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => {
+                                                if (!navigator || !navigator.clipboard)
+                                                    return toast.error(
+                                                        "Clipboard not supported",
+                                                    );
+                                                navigator.clipboard.writeText(
+                                                    JSON.stringify($hidingZone),
                                                 );
+                                                toast.success(
+                                                    "Hiding zone copied successfully",
+                                                    { autoClose: 2000 },
+                                                );
+                                            }}
+                                        >
+                                            Copy Hiding Zone
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => {
+                                                if (!navigator || !navigator.clipboard)
+                                                    return toast.error(
+                                                        "Clipboard not supported",
+                                                    );
+                                                navigator.clipboard
+                                                    .readText()
+                                                    .then(loadHidingZone);
+                                            }}
+                                        >
+                                            Paste Hiding Zone
+                                        </Button>
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1.5">
+                                        <Label>Default Unit</Label>
+                                        <UnitSelect
+                                            unit={$defaultUnit}
+                                            onChange={defaultUnit.set}
+                                        />
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1.5">
+                                        <Label>New Custom Question Defaults</Label>
+                                        <Select
+                                            trigger="New custom default"
+                                            options={{
+                                                ask: "Ask each time",
+                                                blank: "Start blank",
+                                                prefill: "Copy from current",
+                                            }}
+                                            value={$customInitPref}
+                                            onValueChange={(v) =>
+                                                customInitPreference.set(v as any)
                                             }
-                                        }}
-                                        label="Hider Location"
-                                    />
-                                    {!autoSave && (
-                                        <SidebarMenuItem>
-                                            <SidebarMenuButton
-                                                className="bg-blue-600 p-2 rounded-md font-semibold font-poppins transition-shadow duration-500 mt-2"
-                                                onClick={save}
-                                            >
-                                                Save
-                                            </SidebarMenuButton>
-                                        </SidebarMenuItem>
-                                    )}
-                                </SidebarMenu>
-                            )}
+                                        />
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1.5">
+                                        <Label>Overpass API Host</Label>
+                                        <Select
+                                            trigger="Overpass API host"
+                                            options={{
+                                                ...Object.fromEntries(
+                                                    Object.entries(OVERPASS_HOSTS).map(
+                                                        ([label, url]) => [url, label],
+                                                    ),
+                                                ),
+                                                custom: "Custom URL",
+                                            }}
+                                            value={$overpassHost}
+                                            onValueChange={(v) =>
+                                                overpassHost.set(v as any)
+                                            }
+                                        />
+                                        {$overpassHost === "custom" && (
+                                            <Input
+                                                type="text"
+                                                value={$overpassCustomHost}
+                                                onChange={(e) =>
+                                                    overpassCustomHost.set(
+                                                        e.target.value,
+                                                    )
+                                                }
+                                                placeholder="https://your-overpass-instance/api/interpreter"
+                                            />
+                                        )}
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
+                                        <Label>Thunderforest API Key</Label>
+                                        <Input
+                                            type="text"
+                                            value={$thunderforestApiKey}
+                                            id="thunderforestApiKey"
+                                            onChange={(e) =>
+                                                thunderforestApiKey.set(e.target.value)
+                                            }
+                                            placeholder="Optional API key"
+                                        />
+                                    </div>
+                                    <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
+                                        <Label>Pastebin API Key</Label>
+                                        <Input
+                                            type="text"
+                                            value={$pastebinApiKey}
+                                            id="pastebinApiKey"
+                                            onChange={(e) =>
+                                                pastebinApiKey.set(e.target.value)
+                                            }
+                                            placeholder="Optional API key"
+                                        />
+                                    </div>
+                                    <div className="flex flex-wrap justify-center gap-2">
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={() => permanentOverlay.set(null)}
+                                        >
+                                            Clear Permanent Overlay
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            onClick={async () => {
+                                                if (!navigator || !navigator.clipboard)
+                                                    return toast.error(
+                                                        "Clipboard not supported",
+                                                    );
+                                                try {
+                                                    const clipboard =
+                                                        await navigator.clipboard.readText();
+                                                    const geojson =
+                                                        JSON.parse(clipboard);
+                                                    permanentOverlay.set(geojson);
+                                                } catch (e) {
+                                                    toast.error(
+                                                        `Invalid GeoJSON overlay: ${e}`,
+                                                    );
+                                                }
+                                            }}
+                                        >
+                                            Paste Overlay GeoJSON
+                                        </Button>
+                                    </div>
+                                    <div className="flex flex-wrap justify-center gap-4">
+                                        <label className="flex items-center gap-2 cursor-pointer">
+                                            <Checkbox
+                                                checked={$planningMode}
+                                                onCheckedChange={() => {
+                                                    if ($planningMode === true) {
+                                                        const map = leafletMapContext.get();
+                                                        if (map) {
+                                                            map.eachLayer((layer: any) => {
+                                                                if (
+                                                                    layer.questionKey ||
+                                                                    layer.questionKey === 0
+                                                                ) {
+                                                                    map.removeLayer(layer);
+                                                                }
+                                                            });
+                                                        }
+                                                    } else {
+                                                        questions.set([...questions.get()]);
+                                                    }
+                                                    planningModeEnabled.set(!$planningMode);
+                                                }}
+                                            />
+                                            <span>Planning mode</span>
+                                        </label>
+                                        <label className="flex items-center gap-2 cursor-pointer">
+                                            <Checkbox
+                                                checked={$autoSave}
+                                                onCheckedChange={() =>
+                                                    autoSave.set(!$autoSave)
+                                                }
+                                            />
+                                            <span>Auto save</span>
+                                        </label>
+                                        <label className="flex items-center gap-2 cursor-pointer">
+                                            <Checkbox
+                                                checked={$alwaysUsePastebin}
+                                                onCheckedChange={() =>
+                                                    alwaysUsePastebin.set(
+                                                        !$alwaysUsePastebin,
+                                                    )
+                                                }
+                                            />
+                                            <span>Force Pastebin</span>
+                                        </label>
+                                        <label className="flex items-center gap-2 cursor-pointer">
+                                            <Checkbox
+                                                checked={$defaultCustomQuestions}
+                                                onCheckedChange={() =>
+                                                    defaultCustomQuestions.set(
+                                                        !$defaultCustomQuestions,
+                                                    )
+                                                }
+                                            />
+                                            <span>Default custom questions</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                     </div>
                 </DrawerContent>

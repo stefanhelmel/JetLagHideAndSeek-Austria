@@ -14,6 +14,8 @@ import {
     getLocationBadgeAt,
     loadAustriaLaender,
     loadViennaBezirke,
+    loadViennaSBahnLines,
+    loadViennaTramLines,
     loadViennaUBahnLines,
     loadViennaUBahnStations,
 } from "@/lib/austria-data";
@@ -45,6 +47,8 @@ import {
     questions,
     quickThermoStart,
     showDistrictOverlay,
+    showSBahnOverlay,
+    showTramOverlay,
     showTransitOverlay,
     thunderforestApiKey,
     triggerLocalRefresh,
@@ -166,6 +170,8 @@ export const Map = ({ className }: { className?: string }) => {
     const $gpsTrackingEnabled = useStore(gpsTrackingEnabled);
     const $showDistrictOverlay = useStore(showDistrictOverlay);
     const $showTransitOverlay = useStore(showTransitOverlay);
+    const $showSBahnOverlay = useStore(showSBahnOverlay);
+    const $showTramOverlay = useStore(showTramOverlay);
     const $gamePreset = useStore(gamePreset);
     const $playerRole = useStore(playerRole);
     const $hiderAnchorStation = useStore(hiderAnchorStation);
@@ -618,6 +624,31 @@ export const Map = ({ className }: { className?: string }) => {
                 overlay.austriaOverlayGeoJSON = true;
                 overlay.addTo(map);
                 overlay.bringToBack();
+
+                if ($gamePreset !== "austria") {
+                    for (const feature of fc.features as any[]) {
+                        const num = feature?.properties?.number;
+                        if (!num) continue;
+                        try {
+                            const pt = turf.pointOnFeature(feature);
+                            const [lng, lat] = pt.geometry.coordinates;
+                            const labelMarker = L.marker([lat, lng], {
+                                interactive: false,
+                                icon: L.divIcon({
+                                    html: `<span class="inline-flex items-center justify-center rounded-full bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-bold text-slate-100 border border-blue-400/50 shadow-sm">${num}.</span>`,
+                                    className: "",
+                                    iconSize: [24, 18],
+                                    iconAnchor: [12, 9],
+                                }),
+                            });
+                            // @ts-expect-error marker flag for cleanup
+                            labelMarker.austriaOverlayGeoJSON = true;
+                            labelMarker.addTo(map);
+                        } catch {
+                            // Ignore malformed feature label points
+                        }
+                    }
+                }
             })
             .catch(() => {});
 
@@ -625,6 +656,99 @@ export const Map = ({ className }: { className?: string }) => {
             cancelled = true;
         };
     }, [$showDistrictOverlay, $gamePreset, map]);
+
+    // Vienna Straßenbahn (Bim + WLB) lines overlay
+    useEffect(() => {
+        if (!map) return;
+        let cancelled = false;
+
+        map.eachLayer((layer: any) => {
+            if (layer.viennaTramLayer) map.removeLayer(layer);
+        });
+
+        if (!$showTramOverlay) return;
+
+        loadViennaTramLines()
+            .then((fc) => {
+                if (cancelled) return;
+                const tramLayer = L.geoJSON(fc as any, {
+                    style: (feature) =>
+                        feature?.properties?.isWlb
+                            ? {
+                                  color: "#1d4ed8",
+                                  weight: 2.5,
+                                  dashArray: "5 4",
+                                  opacity: 0.8,
+                              }
+                            : {
+                                  color: "#e11d48",
+                                  weight: 1.8,
+                                  opacity: 0.65,
+                              },
+                    onEachFeature: (feature, layer) => {
+                        const lines = feature?.properties?.lines;
+                        const isWlb = feature?.properties?.isWlb;
+                        if (lines) {
+                            layer.bindTooltip(
+                                isWlb
+                                    ? `Badner Bahn (${lines})`
+                                    : `Bim ${lines}`,
+                                { sticky: true },
+                            );
+                        }
+                    },
+                });
+                // @ts-expect-error marker flag for cleanup
+                tramLayer.viennaTramLayer = true;
+                tramLayer.addTo(map);
+            })
+            .catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [$showTramOverlay, map]);
+
+    // Vienna S-Bahn / Zug lines overlay
+    useEffect(() => {
+        if (!map) return;
+        let cancelled = false;
+
+        map.eachLayer((layer: any) => {
+            if (layer.viennaSBahnLayer) map.removeLayer(layer);
+        });
+
+        if (!$showSBahnOverlay) return;
+
+        loadViennaSBahnLines()
+            .then((fc) => {
+                if (cancelled) return;
+                const sbahnLayer = L.geoJSON(fc as any, {
+                    style: {
+                        color: "#0284c7",
+                        weight: 2.5,
+                        dashArray: "6 4",
+                        opacity: 0.85,
+                    },
+                    onEachFeature: (feature, layer) => {
+                        const lines = feature?.properties?.lines;
+                        if (lines) {
+                            layer.bindTooltip(`S-Bahn / Zug: ${lines}`, {
+                                sticky: true,
+                            });
+                        }
+                    },
+                });
+                // @ts-expect-error marker flag for cleanup
+                sbahnLayer.viennaSBahnLayer = true;
+                sbahnLayer.addTo(map);
+            })
+            .catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [$showSBahnOverlay, map]);
 
     // Vienna U-Bahn lines & stations overlay
     useEffect(() => {

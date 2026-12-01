@@ -392,6 +392,30 @@ export const showTransitOverlay = persistentAtom<boolean>(
         decode: JSON.parse,
     },
 );
+export const showTramOverlay = persistentAtom<boolean>(
+    "jetlag_at_tramOverlay",
+    true,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const showSBahnOverlay = persistentAtom<boolean>(
+    "jetlag_at_sbahnOverlay",
+    true,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
+export const onboardingDone = persistentAtom<boolean>(
+    "jetlag_at_onboardingDone_v1",
+    false,
+    {
+        encode: JSON.stringify,
+        decode: JSON.parse,
+    },
+);
 export const hiderAnchorStation = persistentAtom<HiderAnchorStation | null>(
     "jetlag_at_hiderAnchorStation",
     null,

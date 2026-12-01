@@ -18,6 +18,12 @@ export interface UBahnLineProps {
     operator: string;
 }
 
+export interface ViennaLineOverlayProps {
+    lines: string;
+    type: string;
+    isWlb?: boolean;
+}
+
 export interface BundledStationProps {
     id: string;
     osmId?: string;
@@ -394,6 +400,14 @@ let ubahnLinesCache: FeatureCollection<
     LineString | MultiLineString,
     UBahnLineProps
 > | null = null;
+let tramLinesCache: FeatureCollection<
+    LineString | MultiLineString,
+    ViennaLineOverlayProps
+> | null = null;
+let sbahnLinesCache: FeatureCollection<
+    LineString | MultiLineString,
+    ViennaLineOverlayProps
+> | null = null;
 let ubahnStationsCache: FeatureCollection<Point, BundledStationProps> | null =
     null;
 let austriaRailCache: FeatureCollection<Point, BundledStationProps> | null =
@@ -416,6 +430,36 @@ export async function loadViennaUBahnLines(): Promise<
         UBahnLineProps
     >;
     return ubahnLinesCache;
+}
+
+export async function loadViennaTramLines(): Promise<
+    FeatureCollection<LineString | MultiLineString, ViennaLineOverlayProps>
+> {
+    if (tramLinesCache) return tramLinesCache;
+    const res = await fetch(getAssetUrl("data/vienna-tram-lines.geojson"));
+    if (!res.ok) {
+        throw new Error(`Failed to load Vienna tram lines (${res.status})`);
+    }
+    tramLinesCache = (await res.json()) as FeatureCollection<
+        LineString | MultiLineString,
+        ViennaLineOverlayProps
+    >;
+    return tramLinesCache;
+}
+
+export async function loadViennaSBahnLines(): Promise<
+    FeatureCollection<LineString | MultiLineString, ViennaLineOverlayProps>
+> {
+    if (sbahnLinesCache) return sbahnLinesCache;
+    const res = await fetch(getAssetUrl("data/vienna-sbahn-lines.geojson"));
+    if (!res.ok) {
+        throw new Error(`Failed to load Vienna S-Bahn lines (${res.status})`);
+    }
+    sbahnLinesCache = (await res.json()) as FeatureCollection<
+        LineString | MultiLineString,
+        ViennaLineOverlayProps
+    >;
+    return sbahnLinesCache;
 }
 
 export async function loadViennaUBahnStations(): Promise<
