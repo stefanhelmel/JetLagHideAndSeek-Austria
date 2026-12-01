@@ -5,6 +5,7 @@ import {
     LogOut,
     MessageCircle,
     Radio,
+    RefreshCw,
     ShieldCheck,
     Users,
 } from "lucide-react";
@@ -29,10 +30,12 @@ import {
     autoReplyInRoom,
     gamePreset,
     liveRoomModalOpen,
+    myTeamId,
     playerNickname,
     playerRole,
     shareSeekerGps,
 } from "@/lib/context";
+import { gameSession, syncRoleFromTeamBinding } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
     buildInviteUrl,
@@ -51,7 +54,10 @@ export const LiveRoomModal = () => {
     const $preset = useStore(gamePreset);
     const $autoReply = useStore(autoReplyInRoom);
     const $shareGps = useStore(shareSeekerGps);
-    const { t, fmt } = useI18n();
+    const $session = useStore(gameSession);
+    const $myTeamId = useStore(myTeamId);
+    const { lang, t, fmt } = useI18n();
+    const isDe = lang === "de";
 
     const [tab, setTab] = useState<"create" | "join">("create");
     const [joinCode, setJoinCode] = useState("");
@@ -327,27 +333,167 @@ export const LiveRoomModal = () => {
                             </a>
                         </div>
 
-                        <div className="space-y-2 rounded-lg border p-3">
-                            <div className="flex items-center gap-1.5 text-sm font-medium">
-                                <Users className="h-4 w-4" />
-                                {t.connectedPeers} ({peersList.length})
+                        <div className="space-y-2.5 rounded-lg border p-3">
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 text-sm font-medium">
+                                    <Users className="h-4 w-4" />
+                                    {t.connectedPeers} ({peersList.length})
+                                </div>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs gap-1"
+                                    onClick={() => {
+                                        void liveRoom.requestSyncNow();
+                                        toast.info(
+                                            isDe
+                                                ? "Synchronisierung angefordert..."
+                                                : "Sync requested...",
+                                            { autoClose: 1500 },
+                                        );
+                                    }}
+                                >
+                                    <RefreshCw className="h-3 w-3" />
+                                    Sync
+                                </Button>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                                {peersList.map((peer) => (
-                                    <Badge
-                                        key={peer.id}
-                                        variant="secondary"
-                                        className="gap-1"
-                                    >
-                                        {peer.name}
-                                        <span className="opacity-65">
-                                            ·{" "}
-                                            {peer.role === "hider"
-                                                ? t.roleHider
-                                                : t.roleSeeker}
+
+                            {/* Quick My-Team Picker inside Live Room */}
+                            <div className="space-y-1">
+                                <div className="text-[11px] text-muted-foreground">
+                                    {isDe
+                                        ? "Mein Team wählen (zeigt dich im Team-Roster & setzt deine Rolle):"
+                                        : "Pick your team (shows you in the roster & syncs your role):"}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {$session.teams.map((team) => {
+                                        const selected = $myTeamId === team.id;
+                                        const isHiderTeam =
+                                            $session.currentHiderTeamId ===
+                                            team.id;
+                                        return (
+                                            <Button
+                                                key={team.id}
+                                                type="button"
+                                                size="sm"
+                                                variant={
+                                                    selected
+                                                        ? "default"
+                                                        : "outline"
+                                                }
+                                                className={`h-7 text-xs px-2.5 ${
+                                                    selected && isHiderTeam
+                                                        ? "bg-emerald-600 hover:bg-emerald-700"
+                                                        : ""
+                                                }`}
+                                                onClick={() => {
+                                                    const next = selected
+                                                        ? ""
+                                                        : team.id;
+                                                    myTeamId.set(next);
+                                                    if (next) {
+                                                        syncRoleFromTeamBinding();
+                                                    }
+                                                }}
+                                            >
+                                                {team.name}
+                                                {isHiderTeam
+                                                    ? isDe
+                                                        ? " (Verstecker)"
+                                                        : " (Hider)"
+                                                    : ""}
+                                                {selected ? " ✓" : ""}
+                                            </Button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {/* Connected Peers Grouped By Team */}
+                            <div className="space-y-1.5 pt-1 border-t border-border/50">
+                                {$session.teams.map((team) => {
+                                    const members = peersList.filter(
+                                        (p) => p.teamId === team.id,
+                                    );
+                                    const isHiderTeam =
+                                        $session.currentHiderTeamId === team.id;
+                                    return (
+                                        <div
+                                            key={team.id}
+                                            className="flex flex-wrap items-center gap-1.5 text-xs"
+                                        >
+                                            <span
+                                                className={`font-semibold ${
+                                                    isHiderTeam
+                                                        ? "text-emerald-400"
+                                                        : "text-foreground"
+                                                }`}
+                                            >
+                                                {team.name}
+                                                {isHiderTeam
+                                                    ? isDe
+                                                        ? " (Verstecker):"
+                                                        : " (Hider):"
+                                                    : ":"}
+                                            </span>
+                                            {members.length === 0 ? (
+                                                <span className="text-muted-foreground italic text-[11px]">
+                                                    {isDe ? "—" : "—"}
+                                                </span>
+                                            ) : (
+                                                members.map((peer) => (
+                                                    <Badge
+                                                        key={peer.id}
+                                                        variant="secondary"
+                                                        className="text-[11px]"
+                                                    >
+                                                        👤 {peer.name}
+                                                    </Badge>
+                                                ))
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                                {peersList.some(
+                                    (p) =>
+                                        !p.teamId ||
+                                        !$session.teams.some(
+                                            (t) => t.id === p.teamId,
+                                        ),
+                                ) && (
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
+                                        <span className="text-muted-foreground">
+                                            {isDe
+                                                ? "Ohne Team:"
+                                                : "Unassigned:"}
                                         </span>
-                                    </Badge>
-                                ))}
+                                        {peersList
+                                            .filter(
+                                                (p) =>
+                                                    !p.teamId ||
+                                                    !$session.teams.some(
+                                                        (t) =>
+                                                            t.id === p.teamId,
+                                                    ),
+                                            )
+                                            .map((peer) => (
+                                                <Badge
+                                                    key={peer.id}
+                                                    variant="outline"
+                                                    className="gap-1 text-[11px]"
+                                                >
+                                                    {peer.name}
+                                                    <span className="opacity-65">
+                                                        ·{" "}
+                                                        {peer.role === "hider"
+                                                            ? t.roleHider
+                                                            : t.roleSeeker}
+                                                    </span>
+                                                </Badge>
+                                            ))}
+                                    </div>
+                                )}
                             </div>
                         </div>
 

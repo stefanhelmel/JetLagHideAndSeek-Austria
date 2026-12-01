@@ -1,5 +1,5 @@
 import { useStore } from "@nanostores/react";
-import { Settings } from "lucide-react";
+import { RotateCcw, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
 
@@ -39,6 +39,7 @@ import {
     planningModeEnabled,
     polyGeoJSON,
     questions,
+    resetMapState,
     showTutorial,
     thunderforestApiKey,
     useCustomStations,
@@ -463,6 +464,28 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                                 >
                                     📖 Regelbuch
                                 </a>
+                                <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    className="gap-1"
+                                    onClick={() => {
+                                        if (
+                                            window.confirm(
+                                                "Alle Fragen & Markierungen von der Karte löschen? / Clear all questions & overlays from the map?",
+                                            )
+                                        ) {
+                                            resetMapState();
+                                            setOptionsOpen(false);
+                                            toast.info(
+                                                "Karte zurückgesetzt / Map cleared",
+                                                { autoClose: 2000 },
+                                            );
+                                        }
+                                    }}
+                                >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    Karte zurücksetzen
+                                </Button>
                             </div>
 
                             <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">

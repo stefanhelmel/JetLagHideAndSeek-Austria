@@ -6,15 +6,19 @@ import {
     BookOpen,
     Camera,
     Check,
+    Clock,
     Compass,
     Crosshair,
     HelpCircle,
     History,
+    Inbox,
     Lock,
     Radar,
     Ruler,
     Search,
     Send,
+    ShieldBan,
+    Shuffle,
     Thermometer,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -33,22 +37,33 @@ import { Input } from "@/components/ui/input";
 import {
     addQuestion,
     gamePreset,
+    hiderMode,
     investigationModalOpen,
     leafletMapContext,
     myGpsLocation,
+    pendingIncomingQuestions,
     playerRole,
     quickThermoStart,
 } from "@/lib/context";
+import { cardMode, hiderDeckState, playPowerupCard } from "@/lib/deck";
 import {
+    formatDurationMs,
     gameSession,
     hasActiveBlockingCurse,
     recordLocalQuestionAsked,
+    useGameTimers,
 } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
+    answerPhotoQuestion,
     askPhotoQuestionInRoom,
     askQuestionInRoom,
+    compressImageToDataUrl,
+    hydrateHiderPendingFromActiveQuestion,
+    randomizeActiveQuestion,
     roomState,
+    sendHiderAnswer,
+    vetoActiveQuestion,
 } from "@/lib/room";
 import {
     GAME_SIZE_CONFIG,
@@ -92,10 +107,16 @@ export const InvestigationBookModal = () => {
     const $room = useStore(roomState);
     const $role = useStore(playerRole);
     const $gps = useStore(myGpsLocation);
+    const $hider = useStore(hiderMode);
+    const $pending = useStore(pendingIncomingQuestions);
+    const $deckState = useStore(hiderDeckState);
+    const $cardMode = useStore(cardMode);
     const $thermoStart = useStore(quickThermoStart);
     const map = useStore(leafletMapContext);
+    const now = useGameTimers();
     const { lang } = useI18n();
     const isDe = lang === "de";
+    const isHider = $role === "hider";
 
     const [step, setStep] = useState<"categories" | "pick" | "log">("categories");
     const [selectedCat, setSelectedCat] = useState<QuestionCategory | null>(null);
@@ -105,12 +126,15 @@ export const InvestigationBookModal = () => {
 
     useEffect(() => {
         if (open) {
-            setStep("categories");
+            setStep(isHider ? "log" : "categories");
             setSelectedCat(null);
             setSearchQuery("");
             setExpandedNoteId(null);
+            if (isHider && $session.activeQuestion) {
+                void hydrateHiderPendingFromActiveQuestion($session.activeQuestion);
+            }
         }
-    }, [open]);
+    }, [open, isHider]);
 
     const sizeCfg = GAME_SIZE_CONFIG[$session.gameSize];
     const blockingCurseActive = hasActiveBlockingCurse($session);
@@ -737,6 +761,26 @@ export const InvestigationBookModal = () => {
         );
     };
 
+    const effectiveStep = isHider ? "log" : step;
+    const pendingForActive = activeQ
+        ? $pending.find((p) => p.requestId === activeQ.requestId)
+        : undefined;
+    const vetoCard = $deckState.hand.find((c) => c.defId === "veto");
+    const randomizeCard = $deckState.hand.find((c) => c.defId === "randomize");
+
+    const handleInboxPhotoUpload = async (
+        requestId: string,
+        file: File | undefined,
+    ) => {
+        if (!file) return;
+        try {
+            const dataUrl = await compressImageToDataUrl(file);
+            await answerPhotoQuestion(requestId, { photoDataUrl: dataUrl });
+        } catch {
+            toast.error(isDe ? "Foto-Upload fehlgeschlagen" : "Photo upload failed");
+        }
+    };
+
     return (
         <Dialog
             open={open}
@@ -746,7 +790,7 @@ export const InvestigationBookModal = () => {
                 <DialogHeader>
                     <DialogTitle className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-2">
-                            {step !== "categories" ? (
+                            {!isHider && effectiveStep !== "categories" ? (
                                 <Button
                                     size="sm"
                                     variant="ghost"
@@ -758,20 +802,26 @@ export const InvestigationBookModal = () => {
                                 >
                                     <ArrowLeft className="h-4 w-4" />
                                 </Button>
+                            ) : isHider ? (
+                                <Inbox className="h-5 w-5 text-amber-400" />
                             ) : (
                                 <BookOpen className="h-5 w-5 text-blue-400" />
                             )}
-                            {step === "pick" && selectedCat
+                            {isHider
                                 ? isDe
-                                    ? QUESTION_CATEGORIES[selectedCat].labelDe
-                                    : QUESTION_CATEGORIES[selectedCat].labelEn
-                                : step === "log"
+                                    ? "Fragen-Posteingang & Verlauf"
+                                    : "Question Inbox & Log"
+                                : effectiveStep === "pick" && selectedCat
                                   ? isDe
-                                      ? "Fragen-Verlauf"
-                                      : "Question Log"
-                                  : isDe
-                                    ? `Frage stellen (${totalAvailableCount} für ${sizeCfg.shortLabel})`
-                                    : `Ask Question (${totalAvailableCount} for ${sizeCfg.shortLabel})`}
+                                      ? QUESTION_CATEGORIES[selectedCat].labelDe
+                                      : QUESTION_CATEGORIES[selectedCat].labelEn
+                                  : effectiveStep === "log"
+                                    ? isDe
+                                        ? "Fragen-Verlauf"
+                                        : "Question Log"
+                                    : isDe
+                                      ? `Frage stellen (${totalAvailableCount} für ${sizeCfg.shortLabel})`
+                                      : `Ask Question (${totalAvailableCount} for ${sizeCfg.shortLabel})`}
                         </span>
 
                         <div className="flex items-center gap-1.5">
@@ -779,7 +829,7 @@ export const InvestigationBookModal = () => {
                                 {sizeCfg.shortLabel} ·{" "}
                                 {isDe ? sizeCfg.labelDe : sizeCfg.labelEn}
                             </Badge>
-                            {step !== "log" && (
+                            {!isHider && effectiveStep !== "log" && (
                                 <Button
                                     size="sm"
                                     variant="outline"
@@ -787,51 +837,316 @@ export const InvestigationBookModal = () => {
                                     onClick={() => setStep("log")}
                                 >
                                     <History className="h-3.5 w-3.5" />
-                                    {$session.questionLog.length}
+                                    {$session.questionLog.length +
+                                        (activeQ ? 1 : 0)}
                                 </Button>
                             )}
                         </div>
                     </DialogTitle>
                     <DialogDescription>
-                        {step === "categories"
+                        {isHider
                             ? isDe
-                                ? `Schritt 1: Kategorie wählen · Nur für ${sizeCfg.labelDe} erlaubte Fragen sichtbar`
-                                : `Step 1: Pick category · Filtered strictly for ${sizeCfg.labelEn}`
-                            : step === "pick"
+                                ? "Offene Sucher-Fragen direkt beantworten + Verlauf dieser Runde"
+                                : "Answer pending Seeker questions & review this round's log"
+                            : effectiveStep === "categories"
                               ? isDe
-                                  ? "Schritt 2: Exakte Frage auswählen · Wiederholungen kosten 2×"
-                                  : "Step 2: Pick exact question · Re-asks cost 2×"
-                              : isDe
-                                ? "Bisherige Fragen & Foto-Antworten dieser Runde"
-                                : "Questions & photo answers from this round"}
+                                  ? `Schritt 1: Kategorie wählen · Nur für ${sizeCfg.labelDe} erlaubte Fragen sichtbar`
+                                  : `Step 1: Pick category · Filtered strictly for ${sizeCfg.labelEn}`
+                              : effectiveStep === "pick"
+                                ? isDe
+                                    ? "Schritt 2: Exakte Frage auswählen · Wiederholungen kosten 2×"
+                                    : "Step 2: Pick exact question · Re-asks cost 2×"
+                                : isDe
+                                  ? "Aktive & bisherige Fragen dieser Runde"
+                                  : "Active & past questions from this round"}
                     </DialogDescription>
                 </DialogHeader>
 
-                {(activeQ || blockingCurseActive || phaseBlocksQuestions) && (
-                    <div className="rounded-lg border border-amber-500/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
-                        {phaseBlocksQuestions
-                            ? $session.phase === "hiding_period"
-                                ? isDe
-                                    ? "⏳ Versteckzeit läuft noch — Fragen erst freigeschaltet, sobald die Suche startet!"
-                                    : "⏳ Hiding period active — questions unlock once seeking begins!"
-                                : isDe
-                                  ? "🚆 Move-Phase aktiv — Sucher dürfen erst nach Ablauf wieder fragen!"
-                                  : "🚆 Move phase active — wait until relocate timer ends!"
-                            : blockingCurseActive
-                              ? isDe
-                                  ? "⚠️ Aktiver Fluch blockiert weitere Fragen!"
-                                  : "⚠️ Active curse is blocking questions!"
-                              : isDe
-                                ? `⏳ Warte auf Antwort: ${activeQ?.titleDe}`
-                                : `⏳ Waiting for answer: ${activeQ?.titleEn}`}
-                    </div>
-                )}
+                {!isHider &&
+                    (activeQ || blockingCurseActive || phaseBlocksQuestions) && (
+                        <div className="rounded-lg border border-amber-500/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
+                            <span>
+                                {phaseBlocksQuestions
+                                    ? $session.phase === "hiding_period"
+                                        ? isDe
+                                            ? "⏳ Versteckzeit läuft noch — Fragen erst freigeschaltet, sobald die Suche startet!"
+                                            : "⏳ Hiding period active — questions unlock once seeking begins!"
+                                        : isDe
+                                          ? "🚆 Move-Phase aktiv — Sucher dürfen erst nach Ablauf wieder fragen!"
+                                          : "🚆 Move phase active — wait until relocate timer ends!"
+                                    : blockingCurseActive
+                                      ? isDe
+                                          ? "⚠️ Aktiver Fluch blockiert weitere Fragen!"
+                                          : "⚠️ Active curse is blocking questions!"
+                                      : isDe
+                                        ? `⏳ Warte auf Antwort: ${activeQ?.titleDe} (${formatDurationMs(Math.max(0, (activeQ?.deadlineAt ?? now) - now))})`
+                                        : `⏳ Waiting for answer: ${activeQ?.titleEn} (${formatDurationMs(Math.max(0, (activeQ?.deadlineAt ?? now) - now))})`}
+                            </span>
+                        </div>
+                    )}
 
-                {step === "categories" && renderCategoryPicker()}
-                {step === "pick" && renderStep2Pick()}
-                {step === "log" && (
-                    <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                        {$session.questionLog.length === 0 ? (
+                {effectiveStep === "categories" && renderCategoryPicker()}
+                {effectiveStep === "pick" && renderStep2Pick()}
+                {effectiveStep === "log" && (
+                    <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+                        {/* Active Unanswered Question Card (Always visible to both Hider & Seeker!) */}
+                        {activeQ && (
+                            <div className="rounded-xl border-2 border-amber-500/80 bg-amber-950/25 p-3 space-y-2.5">
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                                        <Clock className="h-3.5 w-3.5 animate-pulse" />
+                                        {isDe ? "Offene Frage" : "Active Question"}
+                                        {" · "}
+                                        {activeQ.askedBy}
+                                    </span>
+                                    <Badge
+                                        variant={
+                                            activeQ.overdueForfeited ||
+                                            activeQ.deadlineAt <= now
+                                                ? "destructive"
+                                                : "secondary"
+                                        }
+                                        className="font-mono text-xs"
+                                    >
+                                        {activeQ.overdueForfeited ||
+                                        activeQ.deadlineAt <= now
+                                            ? isDe
+                                                ? "ABGELAUFEN"
+                                                : "OVERDUE"
+                                            : formatDurationMs(
+                                                  Math.max(
+                                                      0,
+                                                      activeQ.deadlineAt - now,
+                                                  ),
+                                              )}
+                                    </Badge>
+                                </div>
+                                <div className="text-sm font-semibold">
+                                    {isDe ? activeQ.titleDe : activeQ.titleEn}
+                                    {activeQ.askCount > 1 && (
+                                        <Badge
+                                            variant="outline"
+                                            className="ml-2 border-amber-400 text-amber-300 text-[10px]"
+                                        >
+                                            {activeQ.askCount}× Preis
+                                        </Badge>
+                                    )}
+                                </div>
+
+                                {isHider ? (
+                                    <div className="space-y-2">
+                                        {activeQ.isPhoto ? (
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <label className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700">
+                                                    <Camera className="h-3.5 w-3.5" />
+                                                    {isDe
+                                                        ? "Foto wählen / aufnehmen"
+                                                        : "Take / Upload Photo"}
+                                                    <input
+                                                        type="file"
+                                                        accept="image/*"
+                                                        capture="environment"
+                                                        className="hidden"
+                                                        onChange={(e) =>
+                                                            void handleInboxPhotoUpload(
+                                                                activeQ.requestId,
+                                                                e.target
+                                                                    .files?.[0],
+                                                            )
+                                                        }
+                                                    />
+                                                </label>
+                                                <Button
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    className="h-8 text-xs"
+                                                    onClick={() =>
+                                                        void answerPhotoQuestion(
+                                                            activeQ.requestId,
+                                                            {
+                                                                sentViaWhatsApp:
+                                                                    true,
+                                                            },
+                                                        )
+                                                    }
+                                                >
+                                                    WhatsApp
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-8 text-xs"
+                                                    onClick={() =>
+                                                        void answerPhotoQuestion(
+                                                            activeQ.requestId,
+                                                            {
+                                                                cannotAnswer:
+                                                                    true,
+                                                            },
+                                                        )
+                                                    }
+                                                >
+                                                    {isDe
+                                                        ? "Nicht möglich"
+                                                        : "Cannot Answer"}
+                                                </Button>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                {pendingForActive && (
+                                                    <div className="text-xs font-medium text-emerald-300">
+                                                        {isDe
+                                                            ? pendingForActive.verdictDe
+                                                            : pendingForActive.verdictEn}
+                                                    </div>
+                                                )}
+                                                {pendingForActive &&
+                                                    !pendingForActive.needsManualAnswer && (
+                                                        <Button
+                                                            size="sm"
+                                                            className="w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                                                            onClick={() =>
+                                                                void sendHiderAnswer(
+                                                                    activeQ.requestId,
+                                                                )
+                                                            }
+                                                        >
+                                                            <Send className="h-3.5 w-3.5" />
+                                                            {isDe
+                                                                ? "Auto-Antwort senden"
+                                                                : "Send Auto-Answer"}
+                                                        </Button>
+                                                    )}
+                                                <div className="grid grid-cols-2 gap-1.5">
+                                                    <Button
+                                                        size="sm"
+                                                        variant={
+                                                            !pendingForActive ||
+                                                            pendingForActive.needsManualAnswer
+                                                                ? "default"
+                                                                : "outline"
+                                                        }
+                                                        className={
+                                                            !pendingForActive ||
+                                                            pendingForActive.needsManualAnswer
+                                                                ? "bg-emerald-600 hover:bg-emerald-700"
+                                                                : ""
+                                                        }
+                                                        onClick={() =>
+                                                            void sendHiderAnswer(
+                                                                activeQ.requestId,
+                                                                true,
+                                                            )
+                                                        }
+                                                    >
+                                                        ✓{" "}
+                                                        {isDe
+                                                            ? "JA senden"
+                                                            : "Send YES"}
+                                                    </Button>
+                                                    <Button
+                                                        size="sm"
+                                                        variant={
+                                                            !pendingForActive ||
+                                                            pendingForActive.needsManualAnswer
+                                                                ? "default"
+                                                                : "outline"
+                                                        }
+                                                        className={
+                                                            !pendingForActive ||
+                                                            pendingForActive.needsManualAnswer
+                                                                ? "bg-rose-600 hover:bg-rose-700"
+                                                                : ""
+                                                        }
+                                                        onClick={() =>
+                                                            void sendHiderAnswer(
+                                                                activeQ.requestId,
+                                                                false,
+                                                            )
+                                                        }
+                                                    >
+                                                        ✕{" "}
+                                                        {isDe
+                                                            ? "NEIN senden"
+                                                            : "Send NO"}
+                                                    </Button>
+                                                </div>
+                                                {$hider === false && (
+                                                    <p className="text-[11px] text-amber-300/90">
+                                                        {isDe
+                                                            ? "Tipp: Sperre dein Versteck-GPS in der unteren Leiste für automatische Ja/Nein-Auswertung."
+                                                            : "Tip: Lock your Hider GPS on the bottom bar for automatic Yes/No evaluation."}
+                                                    </p>
+                                                )}
+                                            </>
+                                        )}
+
+                                        <div className="flex items-center gap-1.5 pt-1">
+                                            {($cardMode === "physical" ||
+                                                Boolean(vetoCard)) && (
+                                                <Button
+                                                    size="sm"
+                                                    variant="destructive"
+                                                    className="h-7 flex-1 gap-1 text-xs"
+                                                    onClick={async () => {
+                                                        if (
+                                                            $cardMode ===
+                                                                "digital" &&
+                                                            vetoCard
+                                                        ) {
+                                                            playPowerupCard(
+                                                                vetoCard.instanceId,
+                                                            );
+                                                        }
+                                                        await vetoActiveQuestion(
+                                                            activeQ.requestId,
+                                                        );
+                                                    }}
+                                                >
+                                                    <ShieldBan className="h-3 w-3" />
+                                                    Veto
+                                                </Button>
+                                            )}
+                                            {($cardMode === "physical" ||
+                                                Boolean(randomizeCard)) && (
+                                                <Button
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    className="h-7 flex-1 gap-1 text-xs"
+                                                    onClick={async () => {
+                                                        const ok =
+                                                            await randomizeActiveQuestion(
+                                                                activeQ.requestId,
+                                                            );
+                                                        if (
+                                                            ok &&
+                                                            $cardMode ===
+                                                                "digital" &&
+                                                            randomizeCard
+                                                        ) {
+                                                            playPowerupCard(
+                                                                randomizeCard.instanceId,
+                                                            );
+                                                        }
+                                                    }}
+                                                >
+                                                    <Shuffle className="h-3 w-3" />
+                                                    Randomize
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <p className="text-xs text-muted-foreground">
+                                        {isDe
+                                            ? "Warte auf Antwort des Versteckers. Bei Ablauf der Zeit pausiert die Versteck-Uhr automatisch."
+                                            : "Waiting for Hider reply. If the deadline expires, the hiding clock pauses automatically."}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
+                        {$session.questionLog.length === 0 && !activeQ ? (
                             <p className="text-sm text-muted-foreground text-center py-6">
                                 {isDe
                                     ? "Noch keine Fragen in dieser Runde."

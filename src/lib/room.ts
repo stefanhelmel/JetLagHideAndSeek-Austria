@@ -10,6 +10,7 @@ import {
     gamePreset,
     type GpsPoint,
     hiderMode,
+    myTeamId,
     peerSeekerLocations,
     pendingIncomingQuestions,
     playerNickname,
@@ -25,6 +26,7 @@ import {
 import {
     type ActiveCurseState,
     type ActiveQuestionState,
+    adjustSessionTimestampsForClockOffset,
     checkAndApplyOverdueQuestion,
     gameSession,
     type GameSessionState,
@@ -58,6 +60,7 @@ export interface RoomPeer {
     id: string;
     name: string;
     role: "seeker" | "hider" | "solo";
+    teamId?: string;
     lastSeen: number;
 }
 
@@ -92,6 +95,8 @@ type RoomMessageBody =
           type: "HELLO";
           name: string;
           role: "seeker" | "hider" | "solo";
+          teamId?: string;
+          reply?: boolean;
       }
     | {
           type: "SYNC_REQUEST";
@@ -102,6 +107,7 @@ type RoomMessageBody =
           questions: Question[];
           session?: GameSessionState;
           cardMode?: CardMode;
+          isRetainedSnapshot?: boolean;
       }
     | {
           type: "GAME_SESSION_SYNC";
@@ -418,7 +424,13 @@ function finalizeAnsweredQuestionInSession(params: {
         activeQuestion: null,
         askedCounts: nextAskedCounts,
         questionLog: nextLog,
+        sessionUpdatedAt: now,
     });
+    pendingIncomingQuestions.set(
+        pendingIncomingQuestions
+            .get()
+            .filter((q) => q.requestId !== params.requestId),
+    );
 
     // If Hider answered within deadline and did NOT veto, trigger card draw!
     if (
@@ -442,6 +454,199 @@ function finalizeAnsweredQuestionInSession(params: {
     return { wasOverdue };
 }
 
+const STATE_MUTATING_TYPES = new Set<RoomMessageBody["type"]>([
+    "GAME_SESSION_SYNC",
+    "QUESTION_ASK",
+    "QUESTION_ANSWER",
+    "PHOTO_QUESTION_ASK",
+    "PHOTO_QUESTION_ANSWER",
+    "QUESTION_VETO",
+    "QUESTION_RANDOMIZE",
+    "CURSE_CAST",
+    "CURSE_CLEARED",
+    "MOVE_PLAYED",
+]);
+
+function upsertPendingIncoming(
+    entry: import("@/lib/context").PendingIncomingQuestion,
+) {
+    const existing = pendingIncomingQuestions.get();
+    const idx = existing.findIndex((item) => item.requestId === entry.requestId);
+    if (idx >= 0) {
+        const next = [...existing];
+        next[idx] = entry;
+        pendingIncomingQuestions.set(next);
+    } else {
+        pendingIncomingQuestions.set([...existing, entry]);
+    }
+}
+
+export async function hydrateHiderPendingFromActiveQuestion(
+    activeQ: ActiveQuestionState | null,
+) {
+    if (!activeQ || playerRole.get() !== "hider") return;
+    if (
+        pendingIncomingQuestions
+            .get()
+            .some((item) => item.requestId === activeQ.requestId)
+    ) {
+        return;
+    }
+
+    if (activeQ.isPhoto || !activeQ.questionPayload) {
+        upsertPendingIncoming({
+            requestId: activeQ.requestId,
+            askedBy: activeQ.askedBy,
+            receivedAt: activeQ.askedAt,
+            catalogId: activeQ.catalogId,
+            category: activeQ.category,
+            titleDe: activeQ.titleDe,
+            titleEn: activeQ.titleEn,
+            askCount: activeQ.askCount,
+            isPhoto: activeQ.isPhoto,
+            deadlineAt: activeQ.deadlineAt,
+            verdictDe: activeQ.isPhoto
+                ? `Foto-Frage: ${activeQ.titleDe}`
+                : `${activeQ.titleDe} — manuell beantworten`,
+            verdictEn: activeQ.isPhoto
+                ? `Photo Question: ${activeQ.titleEn}`
+                : `${activeQ.titleEn} — answer manually`,
+            needsManualAnswer: !activeQ.isPhoto,
+        });
+        return;
+    }
+
+    const validQuestion = activeQ.questionPayload;
+    const hiderCoords = hiderMode.get();
+    if (hiderCoords === false) {
+        upsertPendingIncoming({
+            requestId: activeQ.requestId,
+            askedBy: activeQ.askedBy,
+            receivedAt: activeQ.askedAt,
+            catalogId: activeQ.catalogId,
+            category: activeQ.category,
+            titleDe: activeQ.titleDe,
+            titleEn: activeQ.titleEn,
+            askCount: activeQ.askCount,
+            isPhoto: false,
+            deadlineAt: activeQ.deadlineAt,
+            question: validQuestion,
+            answeredQuestion: validQuestion,
+            verdictDe:
+                "Standort nicht gesperrt — GPS sperren oder manuell JA / NEIN wählen",
+            verdictEn:
+                "Spot not locked — lock GPS or choose YES / NO manually",
+            needsManualAnswer: true,
+        });
+        return;
+    }
+
+    // Insert immediately so the Hider sees the question even while Overpass evaluates
+    upsertPendingIncoming({
+        requestId: activeQ.requestId,
+        askedBy: activeQ.askedBy,
+        receivedAt: activeQ.askedAt,
+        catalogId: activeQ.catalogId,
+        category: activeQ.category,
+        titleDe: activeQ.titleDe,
+        titleEn: activeQ.titleEn,
+        askCount: activeQ.askCount,
+        isPhoto: false,
+        deadlineAt: activeQ.deadlineAt,
+        question: validQuestion,
+        answeredQuestion: validQuestion,
+        verdictDe: "Wird automatisch ausgewertet...",
+        verdictEn: "Auto-evaluating...",
+        needsManualAnswer: true,
+    });
+
+    try {
+        const evaluated = await evaluateQuestionAgainstHider(
+            validQuestion,
+            hiderCoords,
+        );
+        // Only update if still pending (not already answered/vetoed)
+        if (
+            !pendingIncomingQuestions
+                .get()
+                .some((item) => item.requestId === activeQ.requestId)
+        ) {
+            return;
+        }
+        upsertPendingIncoming({
+            requestId: activeQ.requestId,
+            askedBy: activeQ.askedBy,
+            receivedAt: activeQ.askedAt,
+            catalogId: activeQ.catalogId,
+            category: activeQ.category,
+            titleDe: activeQ.titleDe,
+            titleEn: activeQ.titleEn,
+            askCount: activeQ.askCount,
+            isPhoto: false,
+            deadlineAt: activeQ.deadlineAt,
+            question: validQuestion,
+            answeredQuestion: evaluated.answeredQuestion,
+            verdictDe: evaluated.verdictDe,
+            verdictEn: evaluated.verdictEn,
+            booleanResult: evaluated.booleanResult,
+            privateDetailsDe: evaluated.privateDetailsDe,
+            privateDetailsEn: evaluated.privateDetailsEn,
+            needsManualAnswer: false,
+            evalError: false,
+        });
+    } catch (err) {
+        console.error("Failed to evaluate pending question:", err);
+        upsertPendingIncoming({
+            requestId: activeQ.requestId,
+            askedBy: activeQ.askedBy,
+            receivedAt: activeQ.askedAt,
+            catalogId: activeQ.catalogId,
+            category: activeQ.category,
+            titleDe: activeQ.titleDe,
+            titleEn: activeQ.titleEn,
+            askCount: activeQ.askCount,
+            isPhoto: false,
+            deadlineAt: activeQ.deadlineAt,
+            question: validQuestion,
+            answeredQuestion: validQuestion,
+            verdictDe:
+                "Auto-Prüfung fehlgeschlagen — bitte manuell JA / NEIN senden",
+            verdictEn:
+                "Auto-evaluation failed — please answer YES / NO manually",
+            needsManualAnswer: true,
+            evalError: true,
+        });
+    }
+}
+
+export async function reevaluatePendingIncomingQuestions() {
+    const hiderCoords = hiderMode.get();
+    if (hiderCoords === false) return;
+    const list = pendingIncomingQuestions.get();
+    for (const item of list) {
+        if (item.isPhoto || !item.question) continue;
+        try {
+            const evaluated = await evaluateQuestionAgainstHider(
+                item.question,
+                hiderCoords,
+            );
+            upsertPendingIncoming({
+                ...item,
+                answeredQuestion: evaluated.answeredQuestion,
+                verdictDe: evaluated.verdictDe,
+                verdictEn: evaluated.verdictEn,
+                booleanResult: evaluated.booleanResult,
+                privateDetailsDe: evaluated.privateDetailsDe,
+                privateDetailsEn: evaluated.privateDetailsEn,
+                needsManualAnswer: false,
+                evalError: false,
+            });
+        } catch (err) {
+            console.error("Re-evaluation failed:", err);
+        }
+    }
+}
+
 class LiveRoomManager {
     private mqttClient: MqttClient | null = null;
     private bc: BroadcastChannel | null = null;
@@ -449,6 +654,7 @@ class LiveRoomManager {
     private topic = "";
     private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     private connectionNonce = 0;
+    private cleanupWindowListeners: (() => void) | null = null;
 
     async join(
         rawCode: string,
@@ -480,6 +686,7 @@ class LiveRoomManager {
                     id: mySenderId,
                     name: this.getDisplayName(),
                     role: playerRole.get(),
+                    teamId: myTeamId.get() || undefined,
                     lastSeen: Date.now(),
                 },
             },
@@ -497,15 +704,34 @@ class LiveRoomManager {
             });
         }
 
+        if (typeof window !== "undefined") {
+            const handleWake = () => {
+                if (nonce !== this.connectionNonce) return;
+                if (
+                    typeof document !== "undefined" &&
+                    document.visibilityState === "hidden"
+                ) {
+                    return;
+                }
+                if (this.mqttClient && !this.mqttClient.connected) {
+                    this.mqttClient.reconnect();
+                }
+                void this.announcePresence(true);
+                void this.publish({ type: "SYNC_REQUEST" });
+            };
+            window.addEventListener("online", handleWake);
+            document.addEventListener("visibilitychange", handleWake);
+            this.cleanupWindowListeners = () => {
+                window.removeEventListener("online", handleWake);
+                document.removeEventListener("visibilitychange", handleWake);
+            };
+        }
+
         this.connectMqtt(code, 0, nonce);
 
         setTimeout(() => {
             if (nonce !== this.connectionNonce) return;
-            void this.publish({
-                type: "HELLO",
-                name: this.getDisplayName(),
-                role: playerRole.get(),
-            });
+            void this.announcePresence(true);
             void this.publish({ type: "SYNC_REQUEST" });
         }, 300);
     }
@@ -524,8 +750,9 @@ class LiveRoomManager {
             const client = mqtt.connect(brokerUrl, {
                 clientId: `jlat_${mySenderId.slice(0, 12)}_${Math.random().toString(16).slice(2, 6)}`,
                 clean: true,
-                connectTimeout: 5000,
-                reconnectPeriod: 4000,
+                connectTimeout: 6000,
+                reconnectPeriod: 3500,
+                keepalive: 30,
             });
             this.mqttClient = client;
 
@@ -538,7 +765,7 @@ class LiveRoomManager {
                     client.end(true);
                     this.connectMqtt(code, brokerIdx + 1, nonce);
                 }
-            }, 5500);
+            }, 6500);
 
             client.on("connect", () => {
                 if (nonce !== this.connectionNonce) {
@@ -549,13 +776,15 @@ class LiveRoomManager {
                     clearTimeout(this.fallbackTimer);
                     this.fallbackTimer = null;
                 }
-                client.subscribe(this.topic, { qos: 0 }, () => {
-                    void this.publish({
-                        type: "HELLO",
-                        name: this.getDisplayName(),
-                        role: playerRole.get(),
-                    });
-                });
+                const stateTopic = `${this.topic}/state`;
+                client.subscribe(
+                    [this.topic, stateTopic],
+                    { qos: 1 },
+                    () => {
+                        void this.announcePresence(true);
+                        void this.publish({ type: "SYNC_REQUEST" });
+                    },
+                );
                 roomState.set({
                     ...roomState.get(),
                     connected: true,
@@ -596,6 +825,10 @@ class LiveRoomManager {
 
     leave(resetToast = false) {
         this.connectionNonce++;
+        if (this.cleanupWindowListeners) {
+            this.cleanupWindowListeners();
+            this.cleanupWindowListeners = null;
+        }
         if (this.fallbackTimer) {
             clearTimeout(this.fallbackTimer);
             this.fallbackTimer = null;
@@ -639,6 +872,72 @@ class LiveRoomManager {
         return `Player ${mySenderId.slice(0, 4)}`;
     }
 
+    async announcePresence(expectReply = false) {
+        const cur = roomState.get();
+        if (!cur.connected) return;
+        const myPeer: RoomPeer = {
+            id: mySenderId,
+            name: this.getDisplayName(),
+            role: playerRole.get(),
+            teamId: myTeamId.get() || undefined,
+            lastSeen: Date.now(),
+        };
+        roomState.set({
+            ...cur,
+            peers: {
+                ...cur.peers,
+                [mySenderId]: myPeer,
+            },
+        });
+        await this.publish({
+            type: "HELLO",
+            name: myPeer.name,
+            role: myPeer.role,
+            teamId: myPeer.teamId,
+            reply: expectReply,
+        });
+    }
+
+    async requestSyncNow() {
+        if (!roomState.get().connected) return;
+        await this.announcePresence(true);
+        await this.publish({ type: "SYNC_REQUEST" });
+    }
+
+    private async publishRetainedSnapshot() {
+        const state = roomState.get();
+        if (
+            !state.connected ||
+            !state.roomCode ||
+            !this.mqttClient ||
+            !this.mqttClient.connected ||
+            !this.topic
+        ) {
+            return;
+        }
+        const snapshotBody: RoomMessageBody = {
+            type: "SYNC_STATE",
+            preset: gamePreset.get(),
+            questions: sanitizeStateForBroadcast(questions.get()),
+            session: sanitizeStateForBroadcast(gameSession.get()),
+            cardMode: cardMode.get(),
+            isRetainedSnapshot: true,
+        };
+        const envelope: RoomEnvelope = {
+            msgId: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            senderId: mySenderId,
+            ts: Date.now(),
+            body: sanitizeStateForBroadcast(snapshotBody),
+        };
+        this.seenMsgIds.add(envelope.msgId);
+        const encrypted = await encryptPayload(envelope, state.roomCode);
+        this.mqttClient.publish(
+            `${this.topic}/state`,
+            JSON.stringify(encrypted),
+            { qos: 1, retain: true },
+        );
+    }
+
     async publish(body: RoomMessageBody) {
         const state = roomState.get();
         if (!state.connected || !state.roomCode) return;
@@ -664,9 +963,13 @@ class LiveRoomManager {
             }
         }
         if (this.mqttClient && this.mqttClient.connected && this.topic) {
+            const qos = STATE_MUTATING_TYPES.has(body.type) ? 1 : 0;
             this.mqttClient.publish(this.topic, JSON.stringify(encrypted), {
-                qos: 0,
+                qos,
             });
+            if (STATE_MUTATING_TYPES.has(body.type)) {
+                void this.publishRetainedSnapshot();
+            }
         }
     }
 
@@ -707,24 +1010,30 @@ class LiveRoomManager {
                             id: senderId,
                             name: body.name,
                             role: body.role,
+                            teamId: body.teamId,
                             lastSeen: Date.now(),
                         },
                     },
                 });
+                if (body.reply) {
+                    void this.announcePresence(false);
+                }
                 break;
             }
             case "SYNC_REQUEST": {
                 const currentQuestions = questions.get();
+                const curSession = gameSession.get();
                 if (
                     currentQuestions.length > 0 ||
                     playerRole.get() === "hider" ||
-                    gameSession.get().phase !== "setup"
+                    curSession.phase !== "setup" ||
+                    (curSession.sessionUpdatedAt ?? 0) > 0
                 ) {
                     await this.publish({
                         type: "SYNC_STATE",
                         preset: gamePreset.get(),
                         questions: sanitizeStateForBroadcast(currentQuestions),
-                        session: sanitizeStateForBroadcast(gameSession.get()),
+                        session: sanitizeStateForBroadcast(curSession),
                         cardMode: cardMode.get(),
                     });
                 }
@@ -750,9 +1059,34 @@ class LiveRoomManager {
                         // Ignore invalid remote state
                     }
                 }
-                if (body.session && gameSession.get().phase === "setup") {
-                    gameSession.set(body.session);
-                    syncRoleFromTeamBinding(body.session);
+                if (body.session) {
+                    const localSess = gameSession.get();
+                    const incomingTs = body.session.sessionUpdatedAt ?? 0;
+                    const localTs = localSess.sessionUpdatedAt ?? 0;
+                    const shouldApply =
+                        incomingTs > localTs ||
+                        (localSess.phase === "setup" &&
+                            body.session.phase !== "setup") ||
+                        (incomingTs === 0 &&
+                            localTs === 0 &&
+                            localSess.phase === "setup");
+                    if (shouldApply) {
+                        const adjusted = body.isRetainedSnapshot
+                            ? body.session
+                            : adjustSessionTimestampsForClockOffset(
+                                  body.session,
+                                  envelope.ts,
+                              );
+                        gameSession.set(adjusted);
+                        syncRoleFromTeamBinding(adjusted);
+                        if (adjusted.activeQuestion) {
+                            void hydrateHiderPendingFromActiveQuestion(
+                                adjusted.activeQuestion,
+                            );
+                        } else {
+                            pendingIncomingQuestions.set([]);
+                        }
+                    }
                 }
                 if (body.cardMode) {
                     cardMode.set(body.cardMode);
@@ -760,14 +1094,32 @@ class LiveRoomManager {
                 break;
             }
             case "GAME_SESSION_SYNC": {
-                const prevPhase = gameSession.get().phase;
-                gameSession.set(body.session);
-                syncRoleFromTeamBinding(body.session);
+                const localSess = gameSession.get();
+                const incomingTs = body.session.sessionUpdatedAt ?? 0;
+                const localTs = localSess.sessionUpdatedAt ?? 0;
+                if (incomingTs > 0 && localTs > incomingTs) {
+                    // Ignore stale out-of-order sync
+                    break;
+                }
+                const prevPhase = localSess.phase;
+                const adjusted = adjustSessionTimestampsForClockOffset(
+                    body.session,
+                    envelope.ts,
+                );
+                gameSession.set(adjusted);
+                syncRoleFromTeamBinding(adjusted);
+                if (adjusted.activeQuestion) {
+                    void hydrateHiderPendingFromActiveQuestion(
+                        adjusted.activeQuestion,
+                    );
+                } else {
+                    pendingIncomingQuestions.set([]);
+                }
                 if (body.cardMode) cardMode.set(body.cardMode);
-                if (body.session.phase !== prevPhase) {
-                    const hiderTeam = getCurrentHiderTeam(body.session);
+                if (adjusted.phase !== prevPhase) {
+                    const hiderTeam = getCurrentHiderTeam(adjusted);
                     const teamLabel = hiderTeam?.name || "Hider";
-                    if (body.session.phase === "hiding_period") {
+                    if (adjusted.phase === "hiding_period") {
                         triggerGameAlert({
                             kind: "phase",
                             titleDe: `Versteckzeit gestartet (${teamLabel})`,
@@ -777,7 +1129,7 @@ class LiveRoomManager {
                             messageEn:
                                 "Seekers wait at start until the hiding countdown ends!",
                         });
-                    } else if (body.session.phase === "seeking") {
+                    } else if (adjusted.phase === "seeking") {
                         triggerGameAlert({
                             kind: "phase",
                             titleDe: "Suche gestartet!",
@@ -785,7 +1137,7 @@ class LiveRoomManager {
                             messageDe: `Sucher dürfen jetzt losgehen und Fragen stellen (${teamLabel} versteckt).`,
                             messageEn: `Seekers may now move and ask questions (${teamLabel} is hiding).`,
                         });
-                    } else if (body.session.phase === "endgame") {
+                    } else if (adjusted.phase === "endgame") {
                         triggerGameAlert({
                             kind: "phase",
                             titleDe: "ENDGAME ausgelöst!",
@@ -795,7 +1147,7 @@ class LiveRoomManager {
                             messageEn:
                                 "Seekers entered the zone! Hider must stay put now.",
                         });
-                    } else if (body.session.phase === "caught") {
+                    } else if (adjusted.phase === "caught") {
                         triggerGameAlert({
                             kind: "phase",
                             titleDe: `${teamLabel} gefunden!`,
@@ -828,26 +1180,35 @@ class LiveRoomManager {
                     body.category ?? inferCategoryFromQuestion(validQuestion);
                 const catalogId = body.catalogId ?? `custom-${validQuestion.id}`;
                 const askCount = body.askCount ?? 1;
-                const deadlineAt =
-                    body.deadlineAt ??
-                    getResponseDeadlineMs(category, gameSession.get().gameSize);
+                const localNow = Date.now();
+                const clockOffset =
+                    Math.abs(localNow - envelope.ts) > 2000 &&
+                    Math.abs(localNow - envelope.ts) < 86_400_000
+                        ? localNow - envelope.ts
+                        : 0;
+                const deadlineAt = body.deadlineAt
+                    ? body.deadlineAt + clockOffset
+                    : getResponseDeadlineMs(category, gameSession.get().gameSize);
+
+                const activeQuestionObj: ActiveQuestionState = {
+                    requestId: body.requestId,
+                    catalogId,
+                    category,
+                    titleDe: body.titleDe || validQuestion.id,
+                    titleEn: body.titleEn || validQuestion.id,
+                    askedBy: body.askedBy,
+                    askedAt: localNow,
+                    deadlineAt,
+                    askCount,
+                    isPhoto: false,
+                    overdueForfeited: false,
+                    questionPayload: validQuestion,
+                };
 
                 gameSession.set({
                     ...gameSession.get(),
-                    activeQuestion: {
-                        requestId: body.requestId,
-                        catalogId,
-                        category,
-                        titleDe: body.titleDe || validQuestion.id,
-                        titleEn: body.titleEn || validQuestion.id,
-                        askedBy: body.askedBy,
-                        askedAt: Date.now(),
-                        deadlineAt,
-                        askCount,
-                        isPhoto: false,
-                        overdueForfeited: false,
-                        questionPayload: validQuestion,
-                    },
+                    activeQuestion: activeQuestionObj,
+                    sessionUpdatedAt: localNow,
                 });
 
                 if (playerRole.get() !== "hider") return;
@@ -864,13 +1225,55 @@ class LiveRoomManager {
                             ? `Re-asked question (${askCount}× reward after answering)!`
                             : "New seeker question received.",
                 });
+
                 const hiderCoords = hiderMode.get();
                 if (hiderCoords === false) {
                     toast.warn(getTranslations().hiderUnlocked, {
                         toastId: "hider-not-locked",
                     });
+                    upsertPendingIncoming({
+                        requestId: body.requestId,
+                        askedBy: body.askedBy,
+                        receivedAt: localNow,
+                        catalogId,
+                        category,
+                        titleDe: body.titleDe,
+                        titleEn: body.titleEn,
+                        askCount,
+                        isPhoto: false,
+                        deadlineAt,
+                        question: validQuestion,
+                        answeredQuestion: validQuestion,
+                        verdictDe:
+                            "Standort nicht gesperrt — GPS sperren oder manuell JA / NEIN wählen",
+                        verdictEn:
+                            "Spot not locked — lock GPS or choose YES / NO manually",
+                        needsManualAnswer: true,
+                    });
                     return;
                 }
+
+                // Always add immediately so the Hider sees the question right away
+                if (!autoReplyInRoom.get()) {
+                    upsertPendingIncoming({
+                        requestId: body.requestId,
+                        askedBy: body.askedBy,
+                        receivedAt: localNow,
+                        catalogId,
+                        category,
+                        titleDe: body.titleDe,
+                        titleEn: body.titleEn,
+                        askCount,
+                        isPhoto: false,
+                        deadlineAt,
+                        question: validQuestion,
+                        answeredQuestion: validQuestion,
+                        verdictDe: "Wird automatisch ausgewertet...",
+                        verdictEn: "Auto-evaluating...",
+                        needsManualAnswer: true,
+                    });
+                }
+
                 try {
                     const evaluated = await evaluateQuestionAgainstHider(
                         validQuestion,
@@ -909,45 +1312,61 @@ class LiveRoomManager {
                             autoClose: 3500,
                         });
                     } else {
-                        const existing = pendingIncomingQuestions.get();
-                        if (
-                            !existing.some(
-                                (item) => item.requestId === body.requestId,
-                            )
-                        ) {
-                            pendingIncomingQuestions.set([
-                                ...existing,
-                                {
-                                    requestId: body.requestId,
-                                    askedBy: body.askedBy,
-                                    receivedAt: Date.now(),
-                                    catalogId,
-                                    category,
-                                    titleDe: body.titleDe,
-                                    titleEn: body.titleEn,
-                                    askCount,
-                                    isPhoto: false,
-                                    deadlineAt,
-                                    question: validQuestion,
-                                    answeredQuestion:
-                                        evaluated.answeredQuestion,
-                                    verdictDe: evaluated.verdictDe,
-                                    verdictEn: evaluated.verdictEn,
-                                    booleanResult: evaluated.booleanResult,
-                                    privateDetailsDe:
-                                        evaluated.privateDetailsDe,
-                                    privateDetailsEn:
-                                        evaluated.privateDetailsEn,
-                                },
-                            ]);
-                        }
+                        upsertPendingIncoming({
+                            requestId: body.requestId,
+                            askedBy: body.askedBy,
+                            receivedAt: localNow,
+                            catalogId,
+                            category,
+                            titleDe: body.titleDe,
+                            titleEn: body.titleEn,
+                            askCount,
+                            isPhoto: false,
+                            deadlineAt,
+                            question: validQuestion,
+                            answeredQuestion: evaluated.answeredQuestion,
+                            verdictDe: evaluated.verdictDe,
+                            verdictEn: evaluated.verdictEn,
+                            booleanResult: evaluated.booleanResult,
+                            privateDetailsDe: evaluated.privateDetailsDe,
+                            privateDetailsEn: evaluated.privateDetailsEn,
+                            needsManualAnswer: false,
+                            evalError: false,
+                        });
                     }
                 } catch (err) {
                     console.error("Failed to evaluate incoming question:", err);
+                    upsertPendingIncoming({
+                        requestId: body.requestId,
+                        askedBy: body.askedBy,
+                        receivedAt: localNow,
+                        catalogId,
+                        category,
+                        titleDe: body.titleDe,
+                        titleEn: body.titleEn,
+                        askCount,
+                        isPhoto: false,
+                        deadlineAt,
+                        question: validQuestion,
+                        answeredQuestion: validQuestion,
+                        verdictDe:
+                            "Auto-Prüfung fehlgeschlagen — bitte manuell JA / NEIN senden",
+                        verdictEn:
+                            "Auto-evaluation failed — please answer YES / NO manually",
+                        needsManualAnswer: true,
+                        evalError: true,
+                    });
                 }
                 break;
             }
             case "PHOTO_QUESTION_ASK": {
+                const localNow = Date.now();
+                const clockOffset =
+                    Math.abs(localNow - envelope.ts) > 2000 &&
+                    Math.abs(localNow - envelope.ts) < 86_400_000
+                        ? localNow - envelope.ts
+                        : 0;
+                const deadlineAt = body.deadlineAt + clockOffset;
                 gameSession.set({
                     ...gameSession.get(),
                     activeQuestion: {
@@ -957,38 +1376,29 @@ class LiveRoomManager {
                         titleDe: body.titleDe,
                         titleEn: body.titleEn,
                         askedBy: body.askedBy,
-                        askedAt: Date.now(),
-                        deadlineAt: body.deadlineAt,
+                        askedAt: localNow,
+                        deadlineAt,
                         askCount: body.askCount,
                         isPhoto: true,
                         overdueForfeited: false,
                     },
+                    sessionUpdatedAt: localNow,
                 });
                 if (playerRole.get() === "hider") {
-                    const existing = pendingIncomingQuestions.get();
-                    if (
-                        !existing.some(
-                            (item) => item.requestId === body.requestId,
-                        )
-                    ) {
-                        pendingIncomingQuestions.set([
-                            ...existing,
-                            {
-                                requestId: body.requestId,
-                                askedBy: body.askedBy,
-                                receivedAt: Date.now(),
-                                catalogId: body.catalogId,
-                                category: "photo",
-                                titleDe: body.titleDe,
-                                titleEn: body.titleEn,
-                                askCount: body.askCount,
-                                isPhoto: true,
-                                deadlineAt: body.deadlineAt,
-                                verdictDe: `Foto-Frage: ${body.titleDe}`,
-                                verdictEn: `Photo Question: ${body.titleEn}`,
-                            },
-                        ]);
-                    }
+                    upsertPendingIncoming({
+                        requestId: body.requestId,
+                        askedBy: body.askedBy,
+                        receivedAt: localNow,
+                        catalogId: body.catalogId,
+                        category: "photo",
+                        titleDe: body.titleDe,
+                        titleEn: body.titleEn,
+                        askCount: body.askCount,
+                        isPhoto: true,
+                        deadlineAt,
+                        verdictDe: `Foto-Frage: ${body.titleDe}`,
+                        verdictEn: `Photo Question: ${body.titleEn}`,
+                    });
                     toast.info(`📷 ${body.askedBy}: ${body.titleDe}`, {
                         autoClose: 4000,
                     });
@@ -1153,28 +1563,47 @@ class LiveRoomManager {
             }
             case "CURSE_CAST": {
                 const cur = gameSession.get();
+                const localNow = Date.now();
+                const clockOffset =
+                    Math.abs(localNow - envelope.ts) > 2000 &&
+                    Math.abs(localNow - envelope.ts) < 86_400_000
+                        ? localNow - envelope.ts
+                        : 0;
+                const adjustedCurse: ActiveCurseState = {
+                    ...body.curse,
+                    playedAt: body.curse.playedAt + clockOffset,
+                    expiresAt:
+                        typeof body.curse.expiresAt === "number"
+                            ? body.curse.expiresAt + clockOffset
+                            : undefined,
+                };
                 gameSession.set({
                     ...cur,
-                    activeCurses: [body.curse, ...cur.activeCurses],
+                    activeCurses: cur.activeCurses.some(
+                        (c) => c.id === adjustedCurse.id,
+                    )
+                        ? cur.activeCurses
+                        : [adjustedCurse, ...cur.activeCurses],
                     bannedCatalogIds:
                         body.bannedCatalogIds ?? cur.bannedCatalogIds,
                     spottyMemoryDisabledCategory:
                         body.spottyMemoryDisabledCategory !== undefined
                             ? body.spottyMemoryDisabledCategory
                             : cur.spottyMemoryDisabledCategory,
+                    sessionUpdatedAt: localNow,
                 });
                 triggerGameAlert({
                     kind: "curse",
-                    titleDe: `☠️ FLUCH: ${body.curse.titleDe}`,
-                    titleEn: `☠️ CURSE: ${body.curse.titleEn}`,
-                    messageDe: body.curse.effectDe,
-                    messageEn: body.curse.effectEn,
+                    titleDe: `☠️ FLUCH: ${adjustedCurse.titleDe}`,
+                    titleEn: `☠️ CURSE: ${adjustedCurse.titleEn}`,
+                    messageDe: adjustedCurse.effectDe,
+                    messageEn: adjustedCurse.effectEn,
                 });
                 const isDe = getTranslations().same === "Gleich";
                 toast.error(
                     isDe
-                        ? `Fluch aktiv: ${body.curse.titleDe}`
-                        : `Curse active: ${body.curse.titleEn}`,
+                        ? `Fluch aktiv: ${adjustedCurse.titleDe}`
+                        : `Curse active: ${adjustedCurse.titleEn}`,
                     { autoClose: 5000 },
                 );
                 break;
@@ -1188,6 +1617,7 @@ class LiveRoomManager {
                             ? { ...c, cleared: true }
                             : c,
                     ),
+                    sessionUpdatedAt: Date.now(),
                 });
                 triggerGameAlert({
                     kind: "info",
@@ -1199,12 +1629,19 @@ class LiveRoomManager {
                 break;
             }
             case "MOVE_PLAYED": {
-                const paused = pauseClockState(gameSession.get());
+                const localNow = Date.now();
+                const clockOffset =
+                    Math.abs(localNow - envelope.ts) > 2000 &&
+                    Math.abs(localNow - envelope.ts) < 86_400_000
+                        ? localNow - envelope.ts
+                        : 0;
+                const paused = pauseClockState(gameSession.get(), localNow);
                 gameSession.set({
                     ...paused,
                     phase: "moving",
-                    moveEndsAt: body.moveEndsAt,
+                    moveEndsAt: body.moveEndsAt + clockOffset,
                     lastMoveStationName: body.originalStationName,
+                    sessionUpdatedAt: localNow,
                 });
                 triggerGameAlert({
                     kind: "move",
@@ -1311,6 +1748,7 @@ export async function askQuestionInRoom(
             overdueForfeited: false,
             questionPayload: parsed,
         },
+        sessionUpdatedAt: Date.now(),
     });
 
     const cur = roomState.get();
@@ -1383,6 +1821,7 @@ export async function askPhotoQuestionInRoom(spec: OfficialQuestionSpec) {
             isPhoto: true,
             overdueForfeited: false,
         },
+        sessionUpdatedAt: Date.now(),
     });
 
     if (roomState.get().connected) {
@@ -1482,11 +1921,19 @@ export async function sendHiderAnswer(
     const item = pendingIncomingQuestions
         .get()
         .find((q) => q.requestId === requestId);
-    if (!item || !item.answeredQuestion) return;
+    const activeFallback =
+        gameSession.get().activeQuestion?.requestId === requestId
+            ? gameSession.get().activeQuestion
+            : null;
+    const baseQuestion =
+        item?.answeredQuestion ??
+        item?.question ??
+        activeFallback?.questionPayload;
+    if (!baseQuestion) return;
 
-    const answered = structuredClone(item.answeredQuestion);
-    let summaryDe = item.verdictDe;
-    let summaryEn = item.verdictEn;
+    const answered = structuredClone(baseQuestion);
+    let summaryDe = item?.verdictDe || "Beantwortet";
+    let summaryEn = item?.verdictEn || "Answered";
 
     if (typeof overrideBoolean === "boolean") {
         switch (answered.id) {
@@ -1509,18 +1956,27 @@ export async function sendHiderAnswer(
 
     answered.data.drag = false;
 
-    const category = item.category ?? inferCategoryFromQuestion(answered);
-    const catalogId = item.catalogId ?? `custom-${answered.id}`;
-    const askCount = item.askCount ?? 1;
+    const category =
+        item?.category ??
+        activeFallback?.category ??
+        inferCategoryFromQuestion(answered);
+    const catalogId =
+        item?.catalogId ??
+        activeFallback?.catalogId ??
+        `custom-${answered.id}`;
+    const askCount = item?.askCount ?? activeFallback?.askCount ?? 1;
+    const titleDe = item?.titleDe ?? activeFallback?.titleDe;
+    const titleEn = item?.titleEn ?? activeFallback?.titleEn;
+    const askedBy = item?.askedBy ?? activeFallback?.askedBy ?? "Seeker";
 
     await liveRoom.publish({
         type: "QUESTION_ANSWER",
         requestId,
         catalogId,
         category,
-        titleDe: item.titleDe,
-        titleEn: item.titleEn,
-        askedBy: item.askedBy,
+        titleDe,
+        titleEn,
+        askedBy,
         askCount,
         answeredQuestion: sanitizeStateForBroadcast(answered),
         summaryDe,
@@ -1532,9 +1988,9 @@ export async function sendHiderAnswer(
         requestId,
         catalogId,
         category,
-        titleDe: item.titleDe || answered.id,
-        titleEn: item.titleEn || answered.id,
-        askedBy: item.askedBy,
+        titleDe: titleDe || answered.id,
+        titleEn: titleEn || answered.id,
+        askedBy,
         askCount,
         summaryDe,
         summaryEn,
@@ -1659,6 +2115,7 @@ export async function broadcastCurseCast(
         activeCurses: [curse, ...cur.activeCurses],
         bannedCatalogIds: nextBanned,
         spottyMemoryDisabledCategory: nextSpotty,
+        sessionUpdatedAt: Date.now(),
     });
 
     await liveRoom.publish({
@@ -1676,6 +2133,7 @@ export async function broadcastCurseCleared(curseEntryId: string) {
         activeCurses: cur.activeCurses.map((c) =>
             c.id === curseEntryId ? { ...c, cleared: true } : c,
         ),
+        sessionUpdatedAt: Date.now(),
     });
     await liveRoom.publish({
         type: "CURSE_CLEARED",
@@ -1692,11 +2150,35 @@ export async function broadcastMovePlayed(originalStationName: string) {
         phase: "moving",
         moveEndsAt,
         lastMoveStationName: originalStationName,
+        sessionUpdatedAt: Date.now(),
     });
     await liveRoom.publish({
         type: "MOVE_PLAYED",
         originalStationName,
         moveEndsAt,
+    });
+}
+
+// Keep team membership, role, and nickname synced live across peers, and auto-re-evaluate
+// pending questions if the Hider locks their GPS after a question already arrived.
+if (typeof window !== "undefined") {
+    myTeamId.listen(() => {
+        if (roomState.get().connected) void liveRoom.announcePresence(false);
+    });
+    playerRole.listen((nextRole) => {
+        if (roomState.get().connected) void liveRoom.announcePresence(false);
+        if (nextRole === "hider") {
+            const active = gameSession.get().activeQuestion;
+            if (active) void hydrateHiderPendingFromActiveQuestion(active);
+        }
+    });
+    playerNickname.listen(() => {
+        if (roomState.get().connected) void liveRoom.announcePresence(false);
+    });
+    hiderMode.listen((coords) => {
+        if (coords !== false && pendingIncomingQuestions.get().length > 0) {
+            void reevaluatePendingIncomingQuestions();
+        }
     });
 }
 

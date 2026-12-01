@@ -9,12 +9,14 @@ import {
     Compass,
     Crosshair,
     Dices,
+    Inbox,
     Layers,
     Lock,
     MapPin,
     Radio,
     Search,
     Send,
+    ShieldAlert,
     Shuffle,
     ShieldBan,
     Timer,
@@ -79,9 +81,11 @@ import {
 import { useI18n } from "@/lib/i18n";
 import {
     answerPhotoQuestion,
+    broadcastCurseCleared,
     broadcastGameSessionSync,
     compressImageToDataUrl,
     dismissIncomingQuestion,
+    hydrateHiderPendingFromActiveQuestion,
     randomizeActiveQuestion,
     roomState,
     sendHiderAnswer,
@@ -173,6 +177,7 @@ export const GameHud = () => {
     const sizeCfg = GAME_SIZE_CONFIG[$session.gameSize];
     const runMs = getCurrentRunMs($session, now);
     const activeQ = $session.activeQuestion;
+    const activeCurses = $session.activeCurses.filter((c) => !c.cleared);
     const hasPendingDraws =
         Boolean($deckState.activeBatch) || $deckState.pendingQueue.length > 0;
 
@@ -658,6 +663,59 @@ export const GameHud = () => {
                     </div>
                 )}
 
+                {/* Live Active Curses Strip (Always visible to Seekers & Hider with auto-running countdown timers!) */}
+                {activeCurses.length > 0 && (
+                    <div className="pointer-events-auto w-full max-w-md space-y-1.5">
+                        {activeCurses.map((curse) => {
+                            const leftMs =
+                                typeof curse.expiresAt === "number"
+                                    ? Math.max(0, curse.expiresAt - now)
+                                    : null;
+                            return (
+                                <div
+                                    key={curse.id}
+                                    className="rounded-xl border border-rose-500/80 bg-rose-950/95 px-3 py-2 text-xs text-rose-100 shadow-lg backdrop-blur space-y-1"
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="font-bold flex items-center gap-1.5 text-rose-200 min-w-0">
+                                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-400 animate-pulse" />
+                                            <span className="truncate">
+                                                {isDe
+                                                    ? curse.titleDe
+                                                    : curse.titleEn}
+                                            </span>
+                                        </span>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                            {leftMs !== null && (
+                                                <Badge
+                                                    variant="destructive"
+                                                    className="font-mono text-[11px] px-1.5 py-0"
+                                                >
+                                                    ⏱ {formatDurationMs(leftMs)}
+                                                </Badge>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    void broadcastCurseCleared(
+                                                        curse.id,
+                                                    )
+                                                }
+                                                className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/25"
+                                            >
+                                                {isDe ? "Erfüllt" : "Clear"}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <p className="text-[11px] leading-snug text-rose-200/90">
+                                        {isDe ? curse.effectDe : curse.effectEn}
+                                    </p>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+
                 {/* Live Event Alert Banner (Curse, Veto, Randomize, Move, Phase, Question) */}
                 {$activeAlert && (
                     <div
@@ -722,7 +780,11 @@ export const GameHud = () => {
             <div className="flex flex-col items-center gap-2 pb-1">
                 {/* Active Question Countdown Banner for Seekers */}
                 {$role === "seeker" && activeQ && (
-                    <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-500/70 bg-slate-900/95 px-3 py-1 text-xs text-amber-200 shadow-lg">
+                    <button
+                        type="button"
+                        onClick={() => investigationModalOpen.set(true)}
+                        className="pointer-events-auto flex items-center gap-2 rounded-full border border-amber-500/70 bg-slate-900/95 px-3 py-1 text-xs text-amber-200 shadow-lg hover:bg-slate-800"
+                    >
                         <Clock className="h-3.5 w-3.5 text-amber-400" />
                         <span>
                             {isDe ? activeQ.titleDe : activeQ.titleEn} ·{" "}
@@ -734,7 +796,28 @@ export const GameHud = () => {
                                       Math.max(0, activeQ.deadlineAt - now),
                                   )}
                         </span>
-                    </div>
+                    </button>
+                )}
+
+                {/* Minimized Active Question Pill for Hider (if floating card was dismissed) */}
+                {$role === "hider" && $pending.length === 0 && activeQ && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            void hydrateHiderPendingFromActiveQuestion(activeQ);
+                            investigationModalOpen.set(true);
+                        }}
+                        className="pointer-events-auto flex items-center gap-2 rounded-full border-2 border-amber-500 bg-amber-950/95 px-3 py-1.5 text-xs font-semibold text-amber-100 shadow-lg animate-pulse"
+                    >
+                        <Inbox className="h-3.5 w-3.5 text-amber-300" />
+                        <span>
+                            {isDe ? "Offene Frage:" : "Pending Question:"}{" "}
+                            {isDe ? activeQ.titleDe : activeQ.titleEn} ·{" "}
+                            {formatDurationMs(
+                                Math.max(0, activeQ.deadlineAt - now),
+                            )}
+                        </span>
+                    </button>
                 )}
 
                 {/* Hider Incoming Questions Card */}
@@ -871,26 +954,86 @@ export const GameHud = () => {
                                         </div>
                                     ) : (
                                         <>
-                                            <div className="text-sm font-semibold text-emerald-400">
-                                                {t.autoVerdictLabel} {verdict}
+                                            <div
+                                                className={`text-sm font-semibold ${
+                                                    item.needsManualAnswer
+                                                        ? "text-amber-300"
+                                                        : "text-emerald-400"
+                                                }`}
+                                            >
+                                                {item.needsManualAnswer
+                                                    ? verdict
+                                                    : `${t.autoVerdictLabel} ${verdict}`}
                                             </div>
                                             {details && (
                                                 <div className="text-xs text-slate-400">
                                                     {details}
                                                 </div>
                                             )}
-                                            <Button
-                                                size="sm"
-                                                className="w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-                                                onClick={() =>
-                                                    void sendHiderAnswer(
-                                                        item.requestId,
-                                                    )
-                                                }
-                                            >
-                                                <Send className="h-3.5 w-3.5" />
-                                                {t.sendAnswer}
-                                            </Button>
+                                            {item.needsManualAnswer ? (
+                                                <div className="space-y-1.5">
+                                                    {$hider === false && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="secondary"
+                                                            className="w-full h-8 text-xs gap-1"
+                                                            onClick={
+                                                                handleLockHiderGps
+                                                            }
+                                                        >
+                                                            <Lock className="h-3.5 w-3.5 text-amber-400" />
+                                                            {isDe
+                                                                ? "GPS sperren & automatisch prüfen"
+                                                                : "Lock GPS & Auto-Evaluate"}
+                                                        </Button>
+                                                    )}
+                                                    <div className="grid grid-cols-2 gap-1.5">
+                                                        <Button
+                                                            size="sm"
+                                                            className="bg-emerald-600 hover:bg-emerald-700"
+                                                            onClick={() =>
+                                                                void sendHiderAnswer(
+                                                                    item.requestId,
+                                                                    true,
+                                                                )
+                                                            }
+                                                        >
+                                                            ✓{" "}
+                                                            {isDe
+                                                                ? "JA senden"
+                                                                : "Send YES"}
+                                                        </Button>
+                                                        <Button
+                                                            size="sm"
+                                                            className="bg-rose-600 hover:bg-rose-700"
+                                                            onClick={() =>
+                                                                void sendHiderAnswer(
+                                                                    item.requestId,
+                                                                    false,
+                                                                )
+                                                            }
+                                                        >
+                                                            ✕{" "}
+                                                            {isDe
+                                                                ? "NEIN senden"
+                                                                : "Send NO"}
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <Button
+                                                    size="sm"
+                                                    className="w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                                                    onClick={() =>
+                                                        void sendHiderAnswer(
+                                                            item.requestId,
+                                                        )
+                                                    }
+                                                >
+                                                    <Send className="h-3.5 w-3.5" />
+                                                    {t.sendAnswer}
+                                                </Button>
+                                            )}
                                         </>
                                     )}
 
@@ -1126,6 +1269,37 @@ export const GameHud = () => {
                             </span>
                             {hasPendingDraws && (
                                 <span className="ml-0.5 h-2 w-2 rounded-full bg-amber-300 animate-pulse" />
+                            )}
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant={activeQ ? "default" : "secondary"}
+                            className={`relative h-8 gap-1 px-2 text-xs ${
+                                activeQ
+                                    ? "bg-amber-600 hover:bg-amber-700 text-white"
+                                    : ""
+                            }`}
+                            onClick={() => investigationModalOpen.set(true)}
+                            title={
+                                isDe
+                                    ? "Fragen-Posteingang & Verlauf"
+                                    : "Question Inbox & Log"
+                            }
+                        >
+                            <Inbox className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">
+                                {isDe ? "Fragen" : "Inbox"}
+                            </span>
+                            {activeQ ? (
+                                <span className="ml-0.5 rounded-full bg-white/25 px-1 text-[10px] font-bold">
+                                    1
+                                </span>
+                            ) : (
+                                $session.questionLog.length > 0 && (
+                                    <span className="text-[10px] opacity-80">
+                                        {$session.questionLog.length}
+                                    </span>
+                                )
                             )}
                         </Button>
                         <Button

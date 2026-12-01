@@ -108,6 +108,7 @@ export interface GameSessionState {
     rounds: RoundScoreEntry[];
     manualBonusMinutes: number;
     lastMoveStationName: string | null;
+    sessionUpdatedAt: number;
 }
 
 const DEFAULT_TEAMS: TeamEntry[] = [
@@ -140,6 +141,7 @@ export function createInitialGameSession(
         rounds: [],
         manualBonusMinutes: 0,
         lastMoveStationName: null,
+        sessionUpdatedAt: 0,
     };
 }
 
@@ -209,7 +211,11 @@ export function syncRoleFromTeamBinding(
 export function setCurrentHiderTeam(teamId: string): GameSessionState {
     const cur = gameSession.get();
     if (!cur.teams.some((t) => t.id === teamId)) return cur;
-    const next = { ...cur, currentHiderTeamId: teamId };
+    const next = {
+        ...cur,
+        currentHiderTeamId: teamId,
+        sessionUpdatedAt: Date.now(),
+    };
     gameSession.set(next);
     syncRoleFromTeamBinding(next);
     return next;
@@ -223,6 +229,7 @@ export function updateTeamName(teamId: string, name: string): GameSessionState {
         teams: cur.teams.map((t) =>
             t.id === teamId ? { ...t, name: cleaned } : t,
         ),
+        sessionUpdatedAt: Date.now(),
     };
     gameSession.set(next);
     return next;
@@ -241,6 +248,7 @@ export function addTeam(name?: string): GameSessionState {
         ...cur,
         teams: [...cur.teams, newTeam],
         hiderOrderTeamIds: [...cur.hiderOrderTeamIds, newId],
+        sessionUpdatedAt: Date.now(),
     };
     gameSession.set(next);
     return next;
@@ -260,6 +268,7 @@ export function removeTeam(teamId: string): GameSessionState {
         teams: nextTeams,
         hiderOrderTeamIds: nextOrder,
         currentHiderTeamId: nextCurrent,
+        sessionUpdatedAt: Date.now(),
     };
     gameSession.set(next);
     syncRoleFromTeamBinding(next);
@@ -277,6 +286,7 @@ export function randomizeHiderOrder(): GameSessionState {
         ...cur,
         hiderOrderTeamIds: ids,
         currentHiderTeamId: ids[0] ?? null,
+        sessionUpdatedAt: Date.now(),
     };
     gameSession.set(next);
     syncRoleFromTeamBinding(next);
@@ -303,6 +313,7 @@ export function advanceToNextHiderTeam(): GameSessionState {
         hiderOrderTeamIds: order,
         currentHiderTeamId: nextHiderId,
         rounds: cur.rounds,
+        sessionUpdatedAt: Date.now(),
     };
     gameSession.set(next);
     syncRoleFromTeamBinding(next);
@@ -351,6 +362,7 @@ export function setGameSizeRule(size: GameSize) {
     gameSession.set({
         ...gameSession.get(),
         gameSize: size,
+        sessionUpdatedAt: Date.now(),
     });
 }
 
@@ -362,6 +374,7 @@ export function pauseClockState(
         ...session,
         runAccumulatedMs: getCurrentRunMs(session, now),
         runSegmentStartedAt: null,
+        sessionUpdatedAt: now,
     };
 }
 
@@ -373,6 +386,7 @@ export function resumeClockState(
     return {
         ...session,
         runSegmentStartedAt: now,
+        sessionUpdatedAt: now,
     };
 }
 
@@ -395,6 +409,7 @@ export function startHidingPeriod(now = Date.now()): GameSessionState {
         questionLog: [],
         manualBonusMinutes: 0,
         lastMoveStationName: null,
+        sessionUpdatedAt: now,
     };
     gameSession.set(next);
     return next;
@@ -409,6 +424,7 @@ export function startSeekingPhase(now = Date.now()): GameSessionState {
         hidingPeriodEndsAt: null,
         moveEndsAt: null,
         runSegmentStartedAt: cur.runSegmentStartedAt ?? now,
+        sessionUpdatedAt: now,
     };
     gameSession.set(next);
     return next;
@@ -421,6 +437,7 @@ export function triggerEndgamePhase(now = Date.now()): GameSessionState {
         phase: "endgame",
         phaseBeforePause: null,
         runSegmentStartedAt: cur.runSegmentStartedAt ?? now,
+        sessionUpdatedAt: now,
     };
     gameSession.set(next);
     return next;
@@ -436,6 +453,7 @@ export function togglePauseRound(now = Date.now()): GameSessionState {
             phase: restored,
             phaseBeforePause: null,
             runSegmentStartedAt: shouldRun ? now : null,
+            sessionUpdatedAt: now,
         };
         gameSession.set(next);
         return next;
@@ -445,6 +463,7 @@ export function togglePauseRound(now = Date.now()): GameSessionState {
         ...paused,
         phase: "paused",
         phaseBeforePause: cur.phase,
+        sessionUpdatedAt: now,
     };
     gameSession.set(next);
     return next;
@@ -482,6 +501,7 @@ export function markHiderCaught(
         phase: "caught",
         activeQuestion: null,
         rounds: [score, ...cur.rounds],
+        sessionUpdatedAt: now,
     };
     gameSession.set(next);
     return { session: next, score };
@@ -615,6 +635,76 @@ export function hasActiveBlockingCurse(session = gameSession.get()): boolean {
     );
 }
 
+/**
+ * Automatically marks timed curses whose countdown reached 00:00 as cleared
+ * and notifies players.
+ */
+export function checkAndExpireTimedCurses(now = Date.now()): boolean {
+    const cur = gameSession.get();
+    const expired = cur.activeCurses.filter(
+        (c) => !c.cleared && typeof c.expiresAt === "number" && now >= c.expiresAt,
+    );
+    if (expired.length === 0) return false;
+    const expiredIds = new Set(expired.map((c) => c.id));
+    gameSession.set({
+        ...cur,
+        activeCurses: cur.activeCurses.map((c) =>
+            expiredIds.has(c.id) ? { ...c, cleared: true } : c,
+        ),
+    });
+    const first = expired[0];
+    triggerGameAlert({
+        kind: "info",
+        titleDe: `Fluch abgelaufen: ${first.titleDe}`,
+        titleEn: `Curse Expired: ${first.titleEn}`,
+        messageDe:
+            "Der Fluch-Timer ist abgelaufen — Sucher sind von diesem Fluch befreit!",
+        messageEn: "The curse countdown finished — seekers are free of this curse!",
+    });
+    return true;
+}
+
+/**
+ * Normalizes incoming remote timestamps when two phones have clock skew (>1.5s),
+ * so countdowns and running timers stay synchronized across devices.
+ */
+export function adjustSessionTimestampsForClockOffset(
+    session: GameSessionState,
+    senderTs: number,
+    localNow = Date.now(),
+): GameSessionState {
+    if (!Number.isFinite(senderTs)) return session;
+    const offset = localNow - senderTs;
+    // Only adjust for genuine clock skew (> 2s) and ignore absurd values (> 24h)
+    if (Math.abs(offset) <= 2000 || Math.abs(offset) > 86_400_000) {
+        return session;
+    }
+    const shift = (v: number | null | undefined) =>
+        typeof v === "number" ? v + offset : v;
+
+    return {
+        ...session,
+        hidingPeriodEndsAt: shift(session.hidingPeriodEndsAt) ?? null,
+        runSegmentStartedAt: shift(session.runSegmentStartedAt) ?? null,
+        moveEndsAt: shift(session.moveEndsAt) ?? null,
+        activeQuestion: session.activeQuestion
+            ? {
+                  ...session.activeQuestion,
+                  askedAt: session.activeQuestion.askedAt + offset,
+                  deadlineAt: session.activeQuestion.deadlineAt + offset,
+              }
+            : null,
+        activeCurses: session.activeCurses.map((c) => ({
+            ...c,
+            playedAt: c.playedAt + offset,
+            expiresAt:
+                typeof c.expiresAt === "number"
+                    ? c.expiresAt + offset
+                    : undefined,
+        })),
+    };
+}
+
 export function useGameTimers() {
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
@@ -623,6 +713,7 @@ export function useGameTimers() {
             setNow(t);
             checkAndApplyTimerTransitions(t);
             checkAndApplyOverdueQuestion(t);
+            checkAndExpireTimedCurses(t);
         }, 1000);
         return () => clearInterval(id);
     }, []);

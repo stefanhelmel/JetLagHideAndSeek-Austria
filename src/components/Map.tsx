@@ -306,7 +306,8 @@ export const Map = ({ className }: { className?: string }) => {
                 contextmenuItems={[
                     {
                         text: "Same Vienna District",
-                        callback: (e: any) =>
+                        callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             addQuestion({
                                 id: "matching",
                                 data: {
@@ -315,22 +316,26 @@ export const Map = ({ className }: { className?: string }) => {
                                     type: "vienna-district",
                                     same: true,
                                 },
-                            }),
+                            });
+                        },
                     },
                     {
                         text: "Add Radius",
-                        callback: (e: any) =>
+                        callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             addQuestion({
                                 id: "radius",
                                 data: {
                                     lat: e.latlng.lat,
                                     lng: e.latlng.lng,
                                 },
-                            }),
+                            });
+                        },
                     },
                     {
                         text: "Add Thermometer",
                         callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             const spacingKm =
                                 gamePreset.get() === "austria"
                                     ? AUSTRIA_PRESETS.austria.defaultThermometerKm
@@ -358,6 +363,7 @@ export const Map = ({ className }: { className?: string }) => {
                     {
                         text: "Add Tentacles",
                         callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             addQuestion({
                                 id: "tentacles",
                                 data: {
@@ -370,6 +376,7 @@ export const Map = ({ className }: { className?: string }) => {
                     {
                         text: "Add Matching",
                         callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             addQuestion({
                                 id: "matching",
                                 data: {
@@ -382,6 +389,7 @@ export const Map = ({ className }: { className?: string }) => {
                     {
                         text: "Add Measuring",
                         callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             addQuestion({
                                 id: "measuring",
                                 data: {
@@ -394,6 +402,7 @@ export const Map = ({ className }: { className?: string }) => {
                     {
                         text: "Exclude Country",
                         callback: (e: any) => {
+                            if (playerRole.get() === "hider") return;
                             addQuestion({
                                 id: "matching",
                                 data: {

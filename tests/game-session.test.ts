@@ -6,10 +6,20 @@ import {
     dismissGameAlert,
     triggerGameAlert,
 } from "../src/lib/alerts";
-import { myTeamId, playerRole } from "../src/lib/context";
 import {
+    hiderMode,
+    myTeamId,
+    pendingIncomingQuestions,
+    playerRole,
+    questions,
+    quickThermoStart,
+    resetMapState,
+} from "../src/lib/context";
+import {
+    adjustSessionTimestampsForClockOffset,
     advanceToNextHiderTeam,
     checkAndApplyTimerTransitions,
+    checkAndExpireTimedCurses,
     createInitialGameSession,
     gameSession,
     getBestRunsByTeam,
@@ -22,6 +32,7 @@ import {
     startSeekingPhase,
     updateTeamName,
 } from "../src/lib/game-session";
+import { hydrateHiderPendingFromActiveQuestion } from "../src/lib/room";
 import { getDrawPlan } from "../src/lib/rules";
 
 describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
@@ -31,6 +42,10 @@ describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
         alertHistory.set([]);
         myTeamId.set("");
         playerRole.set("seeker");
+        hiderMode.set(false);
+        pendingIncomingQuestions.set([]);
+        questions.set([]);
+        quickThermoStart.set(null);
     });
 
     it("initializes 3 teams, supports shuffling, team binding & rotating next Hider", () => {
@@ -172,5 +187,111 @@ describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
         dismissGameAlert();
         expect(activeGameAlert.get()).toBeNull();
         expect(alertHistory.get()).toHaveLength(1);
+    });
+
+    it("adjusts synchronized timers and curse deadlines for cross-phone clock skew", () => {
+        const senderNow = 10_000_000;
+        const localNow = senderNow + 15_000; // Local phone is 15s ahead
+        const sess = startHidingPeriod(senderNow);
+        sess.activeCurses = [
+            {
+                id: "c1",
+                curseId: "jammed-door",
+                titleDe: "Fluch der klemmenden Tür",
+                titleEn: "Curse of the Jammed Door",
+                effectDe: "...",
+                effectEn: "...",
+                playedAt: senderNow,
+                expiresAt: senderNow + 30 * 60_000,
+                blocksQuestionsOrTransit: true,
+                cleared: false,
+            },
+        ];
+
+        const adjusted = adjustSessionTimestampsForClockOffset(
+            sess,
+            senderNow,
+            localNow,
+        );
+        expect(adjusted.hidingPeriodEndsAt! - localNow).toBe(60 * 60_000);
+        expect(adjusted.activeCurses[0].expiresAt! - localNow).toBe(30 * 60_000);
+
+        // Normal < 2s jitter is untouched
+        const noShift = adjustSessionTimestampsForClockOffset(
+            sess,
+            senderNow,
+            senderNow + 800,
+        );
+        expect(noShift.hidingPeriodEndsAt).toBe(sess.hidingPeriodEndsAt);
+    });
+
+    it("auto-expires timed curses when their countdown reaches 00:00", () => {
+        const now = 5_000_000;
+        const cur = gameSession.get();
+        gameSession.set({
+            ...cur,
+            activeCurses: [
+                {
+                    id: "c-timer",
+                    curseId: "gamblers-feet",
+                    titleDe: "Fluch der Spielerfüße",
+                    titleEn: "Curse of the Gambler's Feet",
+                    effectDe: "...",
+                    effectEn: "...",
+                    playedAt: now - 20 * 60_000,
+                    expiresAt: now - 1000,
+                    blocksQuestionsOrTransit: false,
+                    cleared: false,
+                },
+            ],
+        });
+
+        expect(checkAndExpireTimedCurses(now)).toBe(true);
+        expect(gameSession.get().activeCurses[0].cleared).toBe(true);
+        expect(activeGameAlert.get()?.titleDe).toContain("Fluch abgelaufen");
+    });
+
+    it("keeps incoming questions visible in Hider inbox even if Hider GPS is not locked", async () => {
+        playerRole.set("hider");
+        hiderMode.set(false);
+        await hydrateHiderPendingFromActiveQuestion({
+            requestId: "req-123",
+            catalogId: "radar-1km",
+            category: "radar",
+            titleDe: "Radar 1 km",
+            titleEn: "Radar 1 km",
+            askedBy: "Max",
+            askedAt: 1000,
+            deadlineAt: 301_000,
+            askCount: 1,
+            isPhoto: false,
+            overdueForfeited: false,
+            questionPayload: {
+                id: "radius",
+                key: 1,
+                data: {
+                    lat: 48.2082,
+                    lng: 16.3738,
+                    radius: 1,
+                    unit: "kilometers",
+                    within: true,
+                    color: "#000000",
+                    collapsed: false,
+                    drag: false,
+                },
+            },
+        });
+
+        const pending = pendingIncomingQuestions.get();
+        expect(pending).toHaveLength(1);
+        expect(pending[0].requestId).toBe("req-123");
+        expect(pending[0].needsManualAnswer).toBe(true);
+    });
+
+    it("resets map questions and thermo state cleanly via resetMapState()", () => {
+        quickThermoStart.set({ lat: 48.2, lng: 16.37 });
+        resetMapState();
+        expect(questions.get()).toEqual([]);
+        expect(quickThermoStart.get()).toBeNull();
     });
 });

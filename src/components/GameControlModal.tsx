@@ -44,6 +44,7 @@ import {
     playerNickname,
     playerRole,
     questions,
+    resetMapState,
 } from "@/lib/context";
 import { cardMode, resetDeckForNewRound } from "@/lib/deck";
 import {
@@ -71,6 +72,8 @@ import { useI18n } from "@/lib/i18n";
 import {
     broadcastCurseCleared,
     broadcastGameSessionSync,
+    liveRoom,
+    roomState,
 } from "@/lib/room";
 import { GAME_SIZE_CONFIG, type GameSize } from "@/lib/rules";
 
@@ -83,6 +86,7 @@ export const GameControlModal = () => {
     const $nickname = useStore(playerNickname);
     const $myTeamId = useStore(myTeamId);
     const $soundOn = useStore(alertSoundEnabled);
+    const $room = useStore(roomState);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang } = useI18n();
@@ -93,6 +97,10 @@ export const GameControlModal = () => {
     const activeCurses = $session.activeCurses.filter((c) => !c.cleared);
     const currentHiderTeam = getCurrentHiderTeam($session);
     const bestByTeam = getBestRunsByTeam($session);
+    const connectedPeers = Object.values($room.peers);
+    const unassignedPeers = connectedPeers.filter(
+        (p) => !p.teamId || !$session.teams.some((t) => t.id === p.teamId),
+    );
 
     const handleSizeSelect = (size: GameSize) => {
         setGameSizeRule(size);
@@ -247,104 +255,140 @@ export const GameControlModal = () => {
                                     const isHiderTeam =
                                         $session.currentHiderTeamId === team.id;
                                     const isMyTeam = $myTeamId === team.id;
+                                    const teamMembers = connectedPeers.filter(
+                                        (p) => p.teamId === team.id,
+                                    );
                                     return (
                                         <div
                                             key={team.id}
-                                            className={`flex flex-wrap items-center gap-1.5 rounded-md border p-1.5 ${
+                                            className={`rounded-md border p-1.5 space-y-1.5 ${
                                                 isHiderTeam
                                                     ? "border-emerald-500/70 bg-emerald-950/20"
                                                     : "border-border bg-muted/20"
                                             }`}
                                         >
-                                            <span className="text-[10px] font-mono text-muted-foreground w-4 text-center">
-                                                #{idx + 1}
-                                            </span>
-                                            <Input
-                                                value={team.name}
-                                                onChange={(e) =>
-                                                    updateTeamName(
-                                                        team.id,
-                                                        e.target.value,
-                                                    )
-                                                }
-                                                onBlur={() =>
-                                                    void broadcastGameSessionSync()
-                                                }
-                                                className="h-7 flex-1 min-w-[90px] text-xs"
-                                            />
-                                            <Button
-                                                size="sm"
-                                                variant={
-                                                    isHiderTeam
-                                                        ? "default"
-                                                        : "outline"
-                                                }
-                                                className={`h-7 px-2 text-[11px] ${
-                                                    isHiderTeam
-                                                        ? "bg-emerald-600 hover:bg-emerald-700"
-                                                        : ""
-                                                }`}
-                                                onClick={() => {
-                                                    setCurrentHiderTeam(team.id);
-                                                    void broadcastGameSessionSync();
-                                                }}
-                                            >
-                                                {isHiderTeam
-                                                    ? isDe
-                                                        ? "Verstecker"
-                                                        : "Hider"
-                                                    : isDe
-                                                      ? "Sucher"
-                                                      : "Seeker"}
-                                            </Button>
-                                            <Button
-                                                size="sm"
-                                                variant={
-                                                    isMyTeam
-                                                        ? "secondary"
-                                                        : "ghost"
-                                                }
-                                                className="h-7 px-2 text-[11px]"
-                                                onClick={() => {
-                                                    const nextId = isMyTeam
-                                                        ? ""
-                                                        : team.id;
-                                                    myTeamId.set(nextId);
-                                                    if (nextId) {
-                                                        syncRoleFromTeamBinding();
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className="text-[10px] font-mono text-muted-foreground w-4 text-center">
+                                                    #{idx + 1}
+                                                </span>
+                                                <Input
+                                                    value={team.name}
+                                                    onChange={(e) =>
+                                                        updateTeamName(
+                                                            team.id,
+                                                            e.target.value,
+                                                        )
                                                     }
-                                                }}
-                                                title={
-                                                    isDe
-                                                        ? "Dieses Handy automatisch diesem Team zuordnen"
-                                                        : "Auto-sync this device role to this team"
-                                                }
-                                            >
-                                                {isMyTeam
-                                                    ? isDe
-                                                        ? "Mein Team ✓"
-                                                        : "Mine ✓"
-                                                    : isDe
-                                                      ? "Mein Team"
-                                                      : "Bind"}
-                                            </Button>
-                                            {$session.teams.length > 2 && (
+                                                    onBlur={() =>
+                                                        void broadcastGameSessionSync()
+                                                    }
+                                                    className="h-7 flex-1 min-w-[90px] text-xs"
+                                                />
                                                 <Button
-                                                    size="icon"
-                                                    variant="ghost"
-                                                    className="h-7 w-7 text-muted-foreground hover:text-rose-400"
+                                                    size="sm"
+                                                    variant={
+                                                        isHiderTeam
+                                                            ? "default"
+                                                            : "outline"
+                                                    }
+                                                    className={`h-7 px-2 text-[11px] ${
+                                                        isHiderTeam
+                                                            ? "bg-emerald-600 hover:bg-emerald-700"
+                                                            : ""
+                                                    }`}
                                                     onClick={() => {
-                                                        removeTeam(team.id);
+                                                        setCurrentHiderTeam(
+                                                            team.id,
+                                                        );
                                                         void broadcastGameSessionSync();
                                                     }}
                                                 >
-                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                    {isHiderTeam
+                                                        ? isDe
+                                                            ? "Verstecker"
+                                                            : "Hider"
+                                                        : isDe
+                                                          ? "Sucher"
+                                                          : "Seeker"}
                                                 </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant={
+                                                        isMyTeam
+                                                            ? "secondary"
+                                                            : "ghost"
+                                                    }
+                                                    className="h-7 px-2 text-[11px]"
+                                                    onClick={() => {
+                                                        const nextId = isMyTeam
+                                                            ? ""
+                                                            : team.id;
+                                                        myTeamId.set(nextId);
+                                                        if (nextId) {
+                                                            syncRoleFromTeamBinding();
+                                                        }
+                                                    }}
+                                                    title={
+                                                        isDe
+                                                            ? "Dieses Handy automatisch diesem Team zuordnen"
+                                                            : "Auto-sync this device role to this team"
+                                                    }
+                                                >
+                                                    {isMyTeam
+                                                        ? isDe
+                                                            ? "Mein Team ✓"
+                                                            : "Mine ✓"
+                                                        : isDe
+                                                          ? "Beitreten"
+                                                          : "Join"}
+                                                </Button>
+                                                {$session.teams.length > 2 && (
+                                                    <Button
+                                                        size="icon"
+                                                        variant="ghost"
+                                                        className="h-7 w-7 text-muted-foreground hover:text-rose-400"
+                                                        onClick={() => {
+                                                            removeTeam(team.id);
+                                                            void broadcastGameSessionSync();
+                                                        }}
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </Button>
+                                                )}
+                                            </div>
+                                            {teamMembers.length > 0 && (
+                                                <div className="flex flex-wrap items-center gap-1 pl-5">
+                                                    {teamMembers.map((m) => (
+                                                        <Badge
+                                                            key={m.id}
+                                                            variant="secondary"
+                                                            className="text-[10px] px-1.5 py-0"
+                                                        >
+                                                            👤 {m.name}
+                                                        </Badge>
+                                                    ))}
+                                                </div>
                                             )}
                                         </div>
                                     );
                                 })}
                         </div>
+                        {unassignedPeers.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                                <span>
+                                    {isDe ? "Ohne Team:" : "Unassigned:"}
+                                </span>
+                                {unassignedPeers.map((p) => (
+                                    <Badge
+                                        key={p.id}
+                                        variant="outline"
+                                        className="text-[10px] px-1.5 py-0"
+                                    >
+                                        {p.name}
+                                    </Badge>
+                                ))}
+                            </div>
+                        )}
                         <p className="text-[11px] text-muted-foreground">
                             {isDe
                                 ? `Aktueller Verstecker: ${currentHiderTeam?.name || "Team 1"} · Alle anderen Teams suchen.`
@@ -662,6 +706,50 @@ export const GameControlModal = () => {
                                     <Bell className="h-3.5 w-3.5" />
                                     Push
                                 </Button>
+                                {$room.connected && (
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 text-[11px] gap-1"
+                                        onClick={() => {
+                                            void liveRoom.requestSyncNow();
+                                            toast.info(
+                                                isDe
+                                                    ? "Sync angefordert..."
+                                                    : "Sync requested...",
+                                                { autoClose: 1500 },
+                                            );
+                                        }}
+                                    >
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                        Sync
+                                    </Button>
+                                )}
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px] gap-1 text-rose-400 border-rose-500/40"
+                                    onClick={() => {
+                                        if (
+                                            window.confirm(
+                                                isDe
+                                                    ? "Alle Fragen & Markierungen von der Karte löschen?"
+                                                    : "Clear all questions & overlays from map?",
+                                            )
+                                        ) {
+                                            resetMapState();
+                                            toast.info(
+                                                isDe
+                                                    ? "Karte zurückgesetzt"
+                                                    : "Map cleared",
+                                                { autoClose: 2000 },
+                                            );
+                                        }
+                                    }}
+                                >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    {isDe ? "Karte leeren" : "Clear Map"}
+                                </Button>
                             </div>
                         </div>
 
@@ -700,8 +788,24 @@ export const GameControlModal = () => {
                                     className="rounded border border-rose-500/40 p-2 space-y-1"
                                 >
                                     <div className="flex items-center justify-between gap-2 font-semibold">
-                                        <span>
-                                            {isDe ? c.titleDe : c.titleEn}
+                                        <span className="flex items-center gap-1.5">
+                                            <span>
+                                                {isDe ? c.titleDe : c.titleEn}
+                                            </span>
+                                            {typeof c.expiresAt === "number" && (
+                                                <Badge
+                                                    variant="destructive"
+                                                    className="font-mono text-[10px] px-1.5 py-0"
+                                                >
+                                                    ⏱{" "}
+                                                    {formatDurationMs(
+                                                        Math.max(
+                                                            0,
+                                                            c.expiresAt - now,
+                                                        ),
+                                                    )}
+                                                </Badge>
+                                            )}
                                         </span>
                                         <Button
                                             size="sm"

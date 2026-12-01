@@ -489,6 +489,8 @@ export interface PendingIncomingQuestion {
     booleanResult?: boolean;
     privateDetailsDe?: string;
     privateDetailsEn?: string;
+    needsManualAnswer?: boolean;
+    evalError?: boolean;
 }
 
 export const myGpsLocation = atom<GpsPoint | null>(null);
@@ -517,6 +519,31 @@ export function applyRegionPreset(presetKey: RegionPresetKey) {
     hidingRadiusUnits.set(cfg.hidingRadiusUnits);
     displayHidingZonesOptions.set([...cfg.stationOptions]);
     showDistrictOverlay.set(true);
+}
+
+/**
+ * Resets all elimination overlays, drawn polygons, and active map questions
+ * cleanly while preserving the selected region preset and room connection.
+ */
+export function resetMapState() {
+    questions.set([]);
+    polyGeoJSON.set(null);
+    mapGeoJSON.set(null);
+    questionFinishedMapData.set(null);
+    quickThermoStart.set(null);
+    drawingQuestionKey.set(-1);
+    const map = leafletMapContext.get();
+    if (map) {
+        map.eachLayer((layer: any) => {
+            if (
+                layer.eliminationGeoJSON ||
+                layer.questionKey ||
+                layer.questionKey === 0
+            ) {
+                map.removeLayer(layer);
+            }
+        });
+    }
 }
 
 export const customInitPreference = persistentAtom<"ask" | "blank" | "prefill">(

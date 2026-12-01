@@ -81,6 +81,7 @@ export const HiderDeckModal = () => {
     const [pickedHandIds, setPickedHandIds] = useState<string[]>([]);
     const [moveStationInput, setMoveStationInput] = useState("");
     const [drainedPicks, setDrainedPicks] = useState<string[]>([]);
+    const [physicalCurseId, setPhysicalCurseId] = useState("jammed-door");
 
     const isEndgame = $session.phase === "endgame";
     const blockingActive = hasActiveBlockingCurse($session);
@@ -572,6 +573,95 @@ export const HiderDeckModal = () => {
                                         void broadcastGameSessionSync();
                                     }}
                                 />
+                            </div>
+                        </div>
+
+                        {/* Cast Physical Curse Card so Seekers see it + timed curses auto-start! */}
+                        <div className="rounded-lg border border-rose-500/40 bg-rose-950/15 p-3 text-xs space-y-2">
+                            <div className="font-semibold text-sm text-rose-300">
+                                ☠️{" "}
+                                {isDe
+                                    ? "Physischen Fluch ausspielen (startet Sucher-Timer)"
+                                    : "Cast Physical Curse (Starts Seeker Timer)"}
+                            </div>
+                            <p className="text-muted-foreground">
+                                {isDe
+                                    ? "Wähle deinen ausgespielten Fluch aus, damit die Sucher sofort alarmiert werden und Zeit-Flüche automatisch herunterzählen:"
+                                    : "Pick the physical curse you played so Seekers get alerted and timed curses start counting down automatically:"}
+                            </p>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                                <select
+                                    value={physicalCurseId}
+                                    onChange={(e) =>
+                                        setPhysicalCurseId(e.target.value)
+                                    }
+                                    className="flex-1 h-8 rounded-md border border-input bg-background px-2 text-xs"
+                                >
+                                    {CARD_DEFINITIONS.filter(
+                                        (c) => c.type === "curse",
+                                    ).map((c) => {
+                                        const sizeIdx =
+                                            $session.gameSize === "small"
+                                                ? 0
+                                                : $session.gameSize === "medium"
+                                                  ? 1
+                                                  : 2;
+                                        const dur = c.durationMinutesBySize
+                                            ? ` (${c.durationMinutesBySize[sizeIdx]} min)`
+                                            : "";
+                                        return (
+                                            <option key={c.id} value={c.id}>
+                                                {isDe ? c.titleDe : c.titleEn}
+                                                {dur}
+                                            </option>
+                                        );
+                                    })}
+                                </select>
+                                <Button
+                                    size="sm"
+                                    variant="destructive"
+                                    className="h-8 text-xs shrink-0"
+                                    onClick={async () => {
+                                        const def =
+                                            CARD_DEF_BY_ID[physicalCurseId];
+                                        if (!def) return;
+                                        const sizeIdx =
+                                            $session.gameSize === "small"
+                                                ? 0
+                                                : $session.gameSize === "medium"
+                                                  ? 1
+                                                  : 2;
+                                        const expiresAt =
+                                            def.durationMinutesBySize
+                                                ? Date.now() +
+                                                  def.durationMinutesBySize[
+                                                      sizeIdx
+                                                  ] *
+                                                      60_000
+                                                : undefined;
+                                        await broadcastCurseCast({
+                                            id: `curse-${Date.now()}`,
+                                            curseId: def.id,
+                                            titleDe: def.titleDe,
+                                            titleEn: def.titleEn,
+                                            effectDe: def.effectDe,
+                                            effectEn: def.effectEn,
+                                            playedAt: Date.now(),
+                                            expiresAt,
+                                            blocksQuestionsOrTransit: Boolean(
+                                                def.blocksQuestionsOrTransit,
+                                            ),
+                                            cleared: false,
+                                        });
+                                        toast.success(
+                                            isDe
+                                                ? `Fluch aktiviert: ${def.titleDe}`
+                                                : `Curse cast: ${def.titleEn}`,
+                                        );
+                                    }}
+                                >
+                                    {isDe ? "Fluch senden" : "Cast Curse"}
+                                </Button>
                             </div>
                         </div>
                     </div>
