@@ -2203,18 +2203,20 @@ export async function broadcastSeekerLocation(gps: GpsPoint) {
 
 export function buildInviteUrl(
     code: string,
-    targetRole: "seeker" | "hider" = "seeker",
+    targetRole?: "seeker" | "hider",
 ): string {
     if (typeof window === "undefined") return "";
     const url = new URL(window.location.href);
     url.search = "";
     url.searchParams.set("room", normalizeRoomCode(code));
-    url.searchParams.set("role", targetRole);
+    if (targetRole) {
+        url.searchParams.set("role", targetRole);
+    }
     return url.toString();
 }
 
 export function buildWhatsAppInviteUrl(code: string): string {
-    const link = buildInviteUrl(code, "seeker");
+    const link = buildInviteUrl(code);
     const isDe = getTranslations().same === "Gleich";
     const text = isDe
         ? `Komm in meinen Jet Lag: Hide & Seek Raum (${normalizeRoomCode(code)}): ${link}`

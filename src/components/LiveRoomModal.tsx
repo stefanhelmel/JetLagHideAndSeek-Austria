@@ -2,11 +2,18 @@ import { useStore } from "@nanostores/react";
 import {
     Check,
     Copy,
+    EyeOff,
     LogOut,
     MessageCircle,
+    Play,
+    Plus,
     Radio,
     RefreshCw,
+    Search,
     ShieldCheck,
+    Shuffle,
+    Trash2,
+    UserPlus,
     Users,
 } from "lucide-react";
 import QRCode from "qrcode";
@@ -28,6 +35,7 @@ import { Label } from "@/components/ui/label";
 import {
     applyRegionPreset,
     autoReplyInRoom,
+    gameControlModalOpen,
     gamePreset,
     liveRoomModalOpen,
     myTeamId,
@@ -35,9 +43,19 @@ import {
     playerRole,
     shareSeekerGps,
 } from "@/lib/context";
-import { gameSession, syncRoleFromTeamBinding } from "@/lib/game-session";
+import {
+    addTeam,
+    gameSession,
+    getCurrentHiderTeam,
+    randomizeHiderOrder,
+    removeTeam,
+    setCurrentHiderTeam,
+    syncRoleFromTeamBinding,
+    updateTeamName,
+} from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
+    broadcastGameSessionSync,
     buildInviteUrl,
     buildWhatsAppInviteUrl,
     generateRoomCode,
@@ -62,11 +80,9 @@ export const LiveRoomModal = () => {
     const [tab, setTab] = useState<"create" | "join">("create");
     const [joinCode, setJoinCode] = useState("");
     const [draftName, setDraftName] = useState($nickname || "");
-    const [draftRole, setDraftRole] = useState<"seeker" | "hider">(
-        $role === "hider" ? "hider" : "seeker",
-    );
     const [qrDataUrl, setQrDataUrl] = useState<string>("");
     const [copied, setCopied] = useState(false);
+    const [joinedViaLink, setJoinedViaLink] = useState(false);
 
     useEffect(() => {
         if ($nickname && !draftName) {
@@ -74,17 +90,20 @@ export const LiveRoomModal = () => {
         }
     }, [$nickname]);
 
+    // Auto-join via QR code / invite link AND open the Team & Role Lobby immediately!
     useEffect(() => {
         if (typeof window === "undefined") return;
         const params = new URLSearchParams(window.location.search);
         const roomParam = params.get("room");
         const roleParam = params.get("role");
         if (roomParam) {
-            const nextRole =
+            const explicitRole =
                 roleParam === "hider" || roleParam === "seeker"
                     ? roleParam
-                    : "seeker";
-            void liveRoom.join(roomParam, nextRole, playerNickname.get());
+                    : undefined;
+            void liveRoom.join(roomParam, explicitRole, playerNickname.get());
+            setJoinedViaLink(true);
+            liveRoomModalOpen.set(true);
             params.delete("room");
             params.delete("role");
             const cleanUrl =
@@ -99,7 +118,7 @@ export const LiveRoomModal = () => {
             setQrDataUrl("");
             return;
         }
-        const inviteUrl = buildInviteUrl($room.roomCode, "seeker");
+        const inviteUrl = buildInviteUrl($room.roomCode);
         QRCode.toDataURL(inviteUrl, { width: 180, margin: 1 })
             .then(setQrDataUrl)
             .catch(() => setQrDataUrl(""));
@@ -107,17 +126,27 @@ export const LiveRoomModal = () => {
 
     const handleCreate = async () => {
         const code = generateRoomCode();
-        await liveRoom.join(code, draftRole, draftName.trim());
+        const trimmed = draftName.trim();
+        if (trimmed) playerNickname.set(trimmed);
+        // Auto-assign room creator to Team 1 if they haven't picked a team yet
+        const teams = gameSession.get().teams;
+        if (!myTeamId.get() && teams.length > 0) {
+            myTeamId.set(teams[0].id);
+            syncRoleFromTeamBinding();
+        }
+        await liveRoom.join(code, undefined, trimmed);
     };
 
     const handleJoin = async () => {
         const normalized = normalizeRoomCode(joinCode);
         if (!normalized) return;
-        await liveRoom.join(normalized, draftRole, draftName.trim());
+        const trimmed = draftName.trim();
+        if (trimmed) playerNickname.set(trimmed);
+        await liveRoom.join(normalized, undefined, trimmed);
     };
 
     const handleCopyInvite = async () => {
-        const url = buildInviteUrl($room.roomCode, "seeker");
+        const url = buildInviteUrl($room.roomCode);
         try {
             await navigator.clipboard.writeText(url);
             setCopied(true);
@@ -128,7 +157,22 @@ export const LiveRoomModal = () => {
         }
     };
 
+    const handleJoinTeam = (teamId: string) => {
+        myTeamId.set(teamId);
+        syncRoleFromTeamBinding();
+    };
+
+    const handleSetTeamAsHider = (teamId: string) => {
+        setCurrentHiderTeam(teamId);
+        void broadcastGameSessionSync();
+    };
+
     const peersList = Object.values($room.peers);
+    const currentHiderTeam = getCurrentHiderTeam($session);
+    const myTeamObj = $session.teams.find((tm) => tm.id === $myTeamId) || null;
+    const unassignedPeers = peersList.filter(
+        (p) => !p.teamId || !$session.teams.some((tm) => tm.id === p.teamId),
+    );
 
     const statusText =
         $room.status === "mqtt"
@@ -144,7 +188,7 @@ export const LiveRoomModal = () => {
             open={open}
             onOpenChange={(val) => liveRoomModalOpen.set(val)}
         >
-            <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+            <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-2">
                         <Radio className="h-5 w-5 text-emerald-500" />
@@ -152,7 +196,13 @@ export const LiveRoomModal = () => {
                             ? fmt(t.roomConnected, { code: $room.roomCode })
                             : t.liveRoom}
                     </DialogTitle>
-                    <DialogDescription>{t.privacyNote}</DialogDescription>
+                    <DialogDescription>
+                        {$room.connected
+                            ? isDe
+                                ? "Wähle dein Team — die Rolle (Verstecker / Sucher) gilt automatisch für das gesamte Team."
+                                : "Pick your team — the Hider / Seeker role applies automatically to everyone in that team."
+                            : t.privacyNote}
+                    </DialogDescription>
                 </DialogHeader>
 
                 {!$room.connected ? (
@@ -189,34 +239,6 @@ export const LiveRoomModal = () => {
                                 onChange={(e) => setDraftName(e.target.value)}
                                 placeholder={t.nicknamePlaceholder}
                             />
-                        </div>
-
-                        <div className="space-y-2">
-                            <Label>{t.chooseRole}</Label>
-                            <div className="grid grid-cols-2 gap-2">
-                                <Button
-                                    type="button"
-                                    variant={
-                                        draftRole === "seeker"
-                                            ? "default"
-                                            : "outline"
-                                    }
-                                    onClick={() => setDraftRole("seeker")}
-                                >
-                                    {t.roleSeeker}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant={
-                                        draftRole === "hider"
-                                            ? "default"
-                                            : "outline"
-                                    }
-                                    onClick={() => setDraftRole("hider")}
-                                >
-                                    {t.roleHider}
-                                </Button>
-                            </div>
                         </div>
 
                         {tab === "create" ? (
@@ -286,219 +308,390 @@ export const LiveRoomModal = () => {
                         )}
                     </div>
                 ) : (
-                    <div className="space-y-4">
-                        <div className="flex items-center justify-between rounded-lg border p-3">
-                            <div>
-                                <div className="text-xs text-muted-foreground">
-                                    {t.roomCode}
+                    <div className="space-y-3.5">
+                        {/* Friendly welcome nudge after scanning QR code */}
+                        {joinedViaLink && !myTeamObj && (
+                            <div className="rounded-lg border border-blue-500/60 bg-blue-950/40 px-3 py-2 text-xs text-blue-100">
+                                {isDe
+                                    ? "🎉 Verbunden! Gib deinen Namen ein und tippe unten bei deinem Team auf „Beitreten“."
+                                    : "🎉 Connected! Enter your name and tap “Join” on your team below."}
+                            </div>
+                        )}
+
+                        {/* Step 1: Inline Nickname */}
+                        <div className="flex items-center gap-2 rounded-lg border p-2.5">
+                            <Label className="text-xs shrink-0 text-muted-foreground">
+                                {isDe ? "Dein Name:" : "Your Name:"}
+                            </Label>
+                            <Input
+                                value={$nickname}
+                                onChange={(e) =>
+                                    playerNickname.set(e.target.value)
+                                }
+                                placeholder={t.nicknamePlaceholder}
+                                className="h-8 text-xs flex-1"
+                            />
+                        </div>
+
+                        {/* Step 2: Unified Team & Role Lobby */}
+                        <div className="space-y-2.5 rounded-xl border p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 text-sm font-semibold">
+                                    <Users className="h-4 w-4 text-emerald-400" />
+                                    {isDe
+                                        ? `Teams & Rollen (${peersList.length} online)`
+                                        : `Teams & Roles (${peersList.length} online)`}
                                 </div>
-                                <div className="text-2xl font-bold tracking-wider">
-                                    {$room.roomCode}
-                                </div>
-                                <div className="mt-1 text-xs text-emerald-500">
-                                    {statusText}
+                                <div className="flex items-center gap-1">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2 text-[11px] gap-1"
+                                        onClick={() => {
+                                            randomizeHiderOrder();
+                                            void broadcastGameSessionSync();
+                                            toast.info(
+                                                isDe
+                                                    ? "Verstecker-Team zufällig ausgelost!"
+                                                    : "Randomized Hider team!",
+                                            );
+                                        }}
+                                        title={
+                                            isDe
+                                                ? "Zufälliges Verstecker-Team auslosen"
+                                                : "Pick random Hider team"
+                                        }
+                                    >
+                                        <Shuffle className="h-3 w-3" />
+                                        {isDe ? "Zufall" : "Shuffle"}
+                                    </Button>
+                                    {$session.teams.length < 6 && (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 px-2 text-[11px]"
+                                            onClick={() => {
+                                                addTeam();
+                                                void broadcastGameSessionSync();
+                                            }}
+                                            title={
+                                                isDe
+                                                    ? "Team hinzufügen"
+                                                    : "Add team"
+                                            }
+                                        >
+                                            <Plus className="h-3.5 w-3.5" />
+                                        </Button>
+                                    )}
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2 text-[11px] gap-1"
+                                        onClick={() => {
+                                            void liveRoom.requestSyncNow();
+                                            toast.info(
+                                                isDe
+                                                    ? "Sync angefordert..."
+                                                    : "Sync requested...",
+                                                { autoClose: 1500 },
+                                            );
+                                        }}
+                                        title="Sync"
+                                    >
+                                        <RefreshCw className="h-3 w-3" />
+                                    </Button>
                                 </div>
                             </div>
-                            {qrDataUrl && (
-                                <img
-                                    src={qrDataUrl}
-                                    alt={t.scanQrJoin}
-                                    className="h-24 w-24 rounded border bg-white p-1"
-                                />
+
+                            <div className="space-y-2">
+                                {$session.teams.map((team) => {
+                                    const isHiderTeam =
+                                        $session.currentHiderTeamId === team.id;
+                                    const isMyTeam = $myTeamId === team.id;
+                                    const members = peersList.filter(
+                                        (p) => p.teamId === team.id,
+                                    );
+
+                                    return (
+                                        <div
+                                            key={team.id}
+                                            className={`rounded-lg border p-2.5 space-y-2 transition ${
+                                                isHiderTeam
+                                                    ? "border-emerald-500/80 bg-emerald-950/25"
+                                                    : isMyTeam
+                                                      ? "border-blue-500/70 bg-blue-950/20"
+                                                      : "border-border bg-muted/20"
+                                            }`}
+                                        >
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <Input
+                                                    value={team.name}
+                                                    onChange={(e) =>
+                                                        updateTeamName(
+                                                            team.id,
+                                                            e.target.value,
+                                                        )
+                                                    }
+                                                    onBlur={() =>
+                                                        void broadcastGameSessionSync()
+                                                    }
+                                                    className="h-7 flex-1 min-w-[95px] text-xs font-semibold"
+                                                />
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={
+                                                        isHiderTeam
+                                                            ? "default"
+                                                            : "outline"
+                                                    }
+                                                    className={`h-7 px-2 text-[11px] gap-1 ${
+                                                        isHiderTeam
+                                                            ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                                            : ""
+                                                    }`}
+                                                    onClick={() =>
+                                                        handleSetTeamAsHider(
+                                                            team.id,
+                                                        )
+                                                    }
+                                                    title={
+                                                        isDe
+                                                            ? "Dieses Team als Verstecker festlegen (alle anderen suchen)"
+                                                            : "Set this team as Hider (all other teams seek)"
+                                                    }
+                                                >
+                                                    {isHiderTeam ? (
+                                                        <>
+                                                            <EyeOff className="h-3 w-3" />
+                                                            {isDe
+                                                                ? "Verstecker"
+                                                                : "Hider"}
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Search className="h-3 w-3" />
+                                                            {isDe
+                                                                ? "Sucher"
+                                                                : "Seeker"}
+                                                        </>
+                                                    )}
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={
+                                                        isMyTeam
+                                                            ? "default"
+                                                            : "secondary"
+                                                    }
+                                                    className={`h-7 px-2.5 text-[11px] gap-1 ${
+                                                        isMyTeam
+                                                            ? "bg-blue-600 hover:bg-blue-700 text-white"
+                                                            : ""
+                                                    }`}
+                                                    onClick={() =>
+                                                        handleJoinTeam(team.id)
+                                                    }
+                                                >
+                                                    {isMyTeam ? (
+                                                        <>
+                                                            <Check className="h-3 w-3" />
+                                                            {isDe
+                                                                ? "Mein Team"
+                                                                : "Joined"}
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <UserPlus className="h-3 w-3" />
+                                                            {isDe
+                                                                ? "Beitreten"
+                                                                : "Join"}
+                                                        </>
+                                                    )}
+                                                </Button>
+                                                {$session.teams.length > 2 && (
+                                                    <Button
+                                                        type="button"
+                                                        size="icon"
+                                                        variant="ghost"
+                                                        className="h-7 w-7 text-muted-foreground hover:text-rose-400"
+                                                        onClick={() => {
+                                                            removeTeam(team.id);
+                                                            void broadcastGameSessionSync();
+                                                        }}
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </Button>
+                                                )}
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                                {members.length === 0 ? (
+                                                    <span className="text-muted-foreground italic">
+                                                        {isDe
+                                                            ? "Noch niemand in diesem Team"
+                                                            : "No players in this team yet"}
+                                                    </span>
+                                                ) : (
+                                                    members.map((peer) => (
+                                                        <Badge
+                                                            key={peer.id}
+                                                            variant="secondary"
+                                                            className="text-[11px] px-2 py-0.5"
+                                                        >
+                                                            👤 {peer.name}
+                                                        </Badge>
+                                                    ))
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+
+                            {unassignedPeers.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50 text-xs">
+                                    <span className="text-muted-foreground">
+                                        {isDe
+                                            ? "Noch ohne Team:"
+                                            : "Waiting to pick team:"}
+                                    </span>
+                                    {unassignedPeers.map((peer) => (
+                                        <Badge
+                                            key={peer.id}
+                                            variant="outline"
+                                            className="text-[11px]"
+                                        >
+                                            👤 {peer.name}
+                                        </Badge>
+                                    ))}
+                                </div>
                             )}
+
+                            {/* Clear summary of your active Team + automatic Role */}
+                            <div className="rounded-md bg-muted/60 px-2.5 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                    {myTeamObj ? (
+                                        isDe ? (
+                                            <>
+                                                Du spielst in{" "}
+                                                <b>{myTeamObj.name}</b> als{" "}
+                                                <b
+                                                    className={
+                                                        $role === "hider"
+                                                            ? "text-emerald-400"
+                                                            : "text-sky-400"
+                                                    }
+                                                >
+                                                    {$role === "hider"
+                                                        ? "Verstecker (Hider)"
+                                                        : "Sucher (Seeker)"}
+                                                </b>
+                                            </>
+                                        ) : (
+                                            <>
+                                                You are in{" "}
+                                                <b>{myTeamObj.name}</b> as{" "}
+                                                <b
+                                                    className={
+                                                        $role === "hider"
+                                                            ? "text-emerald-400"
+                                                            : "text-sky-400"
+                                                    }
+                                                >
+                                                    {$role === "hider"
+                                                        ? "Hider"
+                                                        : "Seeker"}
+                                                </b>
+                                            </>
+                                        )
+                                    ) : isDe ? (
+                                        `Tippe oben bei einem Team auf „Beitreten“ (Verstecker: ${currentHiderTeam?.name || "Team 1"}).`
+                                    ) : (
+                                        `Tap “Join” on your team above (Hider: ${currentHiderTeam?.name || "Team 1"}).`
+                                    )}
+                                </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                                    onClick={() => {
+                                        liveRoomModalOpen.set(false);
+                                        gameControlModalOpen.set(true);
+                                    }}
+                                >
+                                    <Play className="h-3.5 w-3.5" />
+                                    {isDe ? "Timer & Start" : "Timers & Start"}
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    onClick={() => liveRoomModalOpen.set(false)}
+                                >
+                                    {isDe ? "Zur Karte" : "Back to Map"}
+                                </Button>
+                            </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                className="gap-1.5"
-                                onClick={handleCopyInvite}
-                            >
-                                {copied ? (
-                                    <Check className="h-4 w-4 text-emerald-500" />
-                                ) : (
-                                    <Copy className="h-4 w-4" />
-                                )}
-                                {t.copyInvite}
-                            </Button>
-                            <a
-                                href={buildWhatsAppInviteUrl($room.roomCode)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-700"
-                            >
-                                <MessageCircle className="h-4 w-4" />
-                                {t.shareWhatsApp}
-                            </a>
-                        </div>
-
+                        {/* Room Code + QR Invite Box */}
                         <div className="space-y-2.5 rounded-lg border p-3">
                             <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 text-sm font-medium">
-                                    <Users className="h-4 w-4" />
-                                    {t.connectedPeers} ({peersList.length})
+                                <div>
+                                    <div className="text-xs text-muted-foreground">
+                                        {t.roomCode}
+                                    </div>
+                                    <div className="text-xl font-bold tracking-wider">
+                                        {$room.roomCode}
+                                    </div>
+                                    <div className="mt-0.5 text-[11px] text-emerald-500">
+                                        {statusText}
+                                    </div>
                                 </div>
+                                {qrDataUrl && (
+                                    <img
+                                        src={qrDataUrl}
+                                        alt={t.scanQrJoin}
+                                        className="h-24 w-24 rounded border bg-white p-1"
+                                    />
+                                )}
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
                                 <Button
                                     type="button"
                                     size="sm"
                                     variant="outline"
-                                    className="h-7 px-2 text-xs gap-1"
-                                    onClick={() => {
-                                        void liveRoom.requestSyncNow();
-                                        toast.info(
-                                            isDe
-                                                ? "Synchronisierung angefordert..."
-                                                : "Sync requested...",
-                                            { autoClose: 1500 },
-                                        );
-                                    }}
+                                    className="gap-1.5"
+                                    onClick={handleCopyInvite}
                                 >
-                                    <RefreshCw className="h-3 w-3" />
-                                    Sync
+                                    {copied ? (
+                                        <Check className="h-4 w-4 text-emerald-500" />
+                                    ) : (
+                                        <Copy className="h-4 w-4" />
+                                    )}
+                                    {t.copyInvite}
                                 </Button>
-                            </div>
-
-                            {/* Quick My-Team Picker inside Live Room */}
-                            <div className="space-y-1">
-                                <div className="text-[11px] text-muted-foreground">
-                                    {isDe
-                                        ? "Mein Team wählen (zeigt dich im Team-Roster & setzt deine Rolle):"
-                                        : "Pick your team (shows you in the roster & syncs your role):"}
-                                </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {$session.teams.map((team) => {
-                                        const selected = $myTeamId === team.id;
-                                        const isHiderTeam =
-                                            $session.currentHiderTeamId ===
-                                            team.id;
-                                        return (
-                                            <Button
-                                                key={team.id}
-                                                type="button"
-                                                size="sm"
-                                                variant={
-                                                    selected
-                                                        ? "default"
-                                                        : "outline"
-                                                }
-                                                className={`h-7 text-xs px-2.5 ${
-                                                    selected && isHiderTeam
-                                                        ? "bg-emerald-600 hover:bg-emerald-700"
-                                                        : ""
-                                                }`}
-                                                onClick={() => {
-                                                    const next = selected
-                                                        ? ""
-                                                        : team.id;
-                                                    myTeamId.set(next);
-                                                    if (next) {
-                                                        syncRoleFromTeamBinding();
-                                                    }
-                                                }}
-                                            >
-                                                {team.name}
-                                                {isHiderTeam
-                                                    ? isDe
-                                                        ? " (Verstecker)"
-                                                        : " (Hider)"
-                                                    : ""}
-                                                {selected ? " ✓" : ""}
-                                            </Button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
-                            {/* Connected Peers Grouped By Team */}
-                            <div className="space-y-1.5 pt-1 border-t border-border/50">
-                                {$session.teams.map((team) => {
-                                    const members = peersList.filter(
-                                        (p) => p.teamId === team.id,
-                                    );
-                                    const isHiderTeam =
-                                        $session.currentHiderTeamId === team.id;
-                                    return (
-                                        <div
-                                            key={team.id}
-                                            className="flex flex-wrap items-center gap-1.5 text-xs"
-                                        >
-                                            <span
-                                                className={`font-semibold ${
-                                                    isHiderTeam
-                                                        ? "text-emerald-400"
-                                                        : "text-foreground"
-                                                }`}
-                                            >
-                                                {team.name}
-                                                {isHiderTeam
-                                                    ? isDe
-                                                        ? " (Verstecker):"
-                                                        : " (Hider):"
-                                                    : ":"}
-                                            </span>
-                                            {members.length === 0 ? (
-                                                <span className="text-muted-foreground italic text-[11px]">
-                                                    {isDe ? "—" : "—"}
-                                                </span>
-                                            ) : (
-                                                members.map((peer) => (
-                                                    <Badge
-                                                        key={peer.id}
-                                                        variant="secondary"
-                                                        className="text-[11px]"
-                                                    >
-                                                        👤 {peer.name}
-                                                    </Badge>
-                                                ))
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                                {peersList.some(
-                                    (p) =>
-                                        !p.teamId ||
-                                        !$session.teams.some(
-                                            (t) => t.id === p.teamId,
-                                        ),
-                                ) && (
-                                    <div className="flex flex-wrap items-center gap-1.5 text-xs pt-0.5">
-                                        <span className="text-muted-foreground">
-                                            {isDe
-                                                ? "Ohne Team:"
-                                                : "Unassigned:"}
-                                        </span>
-                                        {peersList
-                                            .filter(
-                                                (p) =>
-                                                    !p.teamId ||
-                                                    !$session.teams.some(
-                                                        (t) =>
-                                                            t.id === p.teamId,
-                                                    ),
-                                            )
-                                            .map((peer) => (
-                                                <Badge
-                                                    key={peer.id}
-                                                    variant="outline"
-                                                    className="gap-1 text-[11px]"
-                                                >
-                                                    {peer.name}
-                                                    <span className="opacity-65">
-                                                        ·{" "}
-                                                        {peer.role === "hider"
-                                                            ? t.roleHider
-                                                            : t.roleSeeker}
-                                                    </span>
-                                                </Badge>
-                                            ))}
-                                    </div>
-                                )}
+                                <a
+                                    href={buildWhatsAppInviteUrl($room.roomCode)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+                                >
+                                    <MessageCircle className="h-4 w-4" />
+                                    {t.shareWhatsApp}
+                                </a>
                             </div>
                         </div>
 
                         {$role === "hider" && (
-                            <div className="flex items-start gap-2 rounded-lg border p-3">
+                            <div className="flex items-start gap-2 rounded-lg border p-2.5">
                                 <Checkbox
                                     id="room-auto-reply"
                                     checked={$autoReply}
@@ -518,7 +711,7 @@ export const LiveRoomModal = () => {
                         )}
 
                         {$role === "seeker" && (
-                            <div className="flex items-start gap-2 rounded-lg border p-3">
+                            <div className="flex items-start gap-2 rounded-lg border p-2.5">
                                 <Checkbox
                                     id="room-share-gps"
                                     checked={$shareGps}
@@ -537,20 +730,25 @@ export const LiveRoomModal = () => {
                             </div>
                         )}
 
-                        <div className="flex items-center gap-2 rounded-md bg-muted/60 p-2 text-xs text-muted-foreground">
-                            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
-                            <span>E2E AES-256-GCM</span>
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                                <span>E2E AES-256-GCM</span>
+                            </div>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                className="gap-1.5"
+                                onClick={() => {
+                                    setJoinedViaLink(false);
+                                    liveRoom.leave(true);
+                                }}
+                            >
+                                <LogOut className="h-3.5 w-3.5" />
+                                {t.leaveRoom}
+                            </Button>
                         </div>
-
-                        <Button
-                            type="button"
-                            variant="destructive"
-                            className="w-full gap-1.5"
-                            onClick={() => liveRoom.leave(true)}
-                        >
-                            <LogOut className="h-4 w-4" />
-                            {t.leaveRoom}
-                        </Button>
                     </div>
                 )}
             </DialogContent>

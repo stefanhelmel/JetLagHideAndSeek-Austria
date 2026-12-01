@@ -523,35 +523,73 @@ export const GameControlModal = () => {
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-1.5">
-                            <Button
-                                size="sm"
-                                variant={
-                                    $role === "seeker" ? "default" : "outline"
-                                }
-                                onClick={() => playerRole.set("seeker")}
-                            >
-                                {isDe ? "Sucher" : "Seeker"}
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant={
-                                    $role === "hider" ? "default" : "outline"
-                                }
-                                onClick={() => playerRole.set("hider")}
-                            >
-                                {isDe ? "Verstecker" : "Hider"}
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant={
-                                    $role === "solo" ? "default" : "outline"
-                                }
-                                onClick={() => playerRole.set("solo")}
-                            >
-                                Solo
-                            </Button>
-                        </div>
+                        {$myTeamId &&
+                        $session.teams.some((t) => t.id === $myTeamId) ? (
+                            <div className="rounded-md bg-muted/50 px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2">
+                                <span>
+                                    {isDe
+                                        ? "Rolle wird automatisch über dein Team gesteuert:"
+                                        : "Role synced automatically from your team:"}{" "}
+                                    <b
+                                        className={
+                                            $role === "hider"
+                                                ? "text-emerald-400"
+                                                : "text-sky-400"
+                                        }
+                                    >
+                                        {$role === "hider"
+                                            ? isDe
+                                                ? "Verstecker"
+                                                : "Hider"
+                                            : isDe
+                                              ? "Sucher"
+                                              : "Seeker"}
+                                    </b>
+                                </span>
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[10px]"
+                                    onClick={() => myTeamId.set("")}
+                                >
+                                    {isDe ? "Lösen" : "Unbind"}
+                                </Button>
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-3 gap-1.5">
+                                <Button
+                                    size="sm"
+                                    variant={
+                                        $role === "seeker"
+                                            ? "default"
+                                            : "outline"
+                                    }
+                                    onClick={() => playerRole.set("seeker")}
+                                >
+                                    {isDe ? "Sucher" : "Seeker"}
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant={
+                                        $role === "hider"
+                                            ? "default"
+                                            : "outline"
+                                    }
+                                    onClick={() => playerRole.set("hider")}
+                                >
+                                    {isDe ? "Verstecker" : "Hider"}
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant={
+                                        $role === "solo" ? "default" : "outline"
+                                    }
+                                    onClick={() => playerRole.set("solo")}
+                                >
+                                    Solo
+                                </Button>
+                            </div>
+                        )}
 
                         <div className="flex items-center justify-between pt-1">
                             <span>
