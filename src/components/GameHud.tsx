@@ -21,6 +21,7 @@ import {
     ShieldBan,
     Timer,
     TrainFront,
+    Trash2,
     Unlock,
     Volume2,
     VolumeX,
@@ -31,6 +32,13 @@ import { toast } from "react-toastify";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
     activeGameAlert,
@@ -62,6 +70,8 @@ import {
     pickingHiderSpot,
     playerRole,
     quickThermoStart,
+    resetMapDialogOpen,
+    resetMapState,
     rulesDiceModalOpen,
     showDistrictOverlay,
     showSBahnOverlay,
@@ -69,8 +79,14 @@ import {
     showTransitOverlay,
     showTutorial,
 } from "@/lib/context";
-import { cardMode, hiderDeckState, playPowerupCard } from "@/lib/deck";
 import {
+    cardMode,
+    hiderDeckState,
+    playPowerupCard,
+    resetDeckForNewRound,
+} from "@/lib/deck";
+import {
+    createInitialGameSession,
     formatDurationMs,
     gameSession,
     getCurrentHiderTeam,
@@ -148,6 +164,7 @@ export const GameHud = () => {
     const $cardMode = useStore(cardMode);
     const $activeAlert = useStore(activeGameAlert);
     const $soundOn = useStore(alertSoundEnabled);
+    const $resetDialogOpen = useStore(resetMapDialogOpen);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang, toggleLang, t, fmt } = useI18n();
@@ -1381,6 +1398,19 @@ export const GameHud = () => {
                         >
                             <Compass className="h-3.5 w-3.5" />
                         </Button>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 px-2 text-xs text-rose-300 hover:bg-rose-900/70 hover:text-white"
+                            onClick={() => resetMapDialogOpen.set(true)}
+                            title={
+                                isDe
+                                    ? "Karte zurücksetzen"
+                                    : "Reset Map"
+                            }
+                        >
+                            <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                     </div>
                 ) : (
                     <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
@@ -1427,9 +1457,109 @@ export const GameHud = () => {
                             <Compass className="h-3.5 w-3.5" />
                             <span className="hidden sm:inline">Guide</span>
                         </Button>
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-8 gap-1 px-2 text-xs text-rose-300 hover:bg-rose-900/70 hover:text-white"
+                            onClick={() => resetMapDialogOpen.set(true)}
+                            title={
+                                isDe
+                                    ? "Karte zurücksetzen"
+                                    : "Reset Map"
+                            }
+                        >
+                            <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                     </div>
                 )}
             </div>
+
+            {/* Confirmation Dialog for Resetting Map / Starting Clean Round */}
+            <Dialog
+                open={$resetDialogOpen}
+                onOpenChange={(v) => resetMapDialogOpen.set(v)}
+            >
+                <DialogContent className="max-w-sm">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2 text-rose-400">
+                            <Trash2 className="h-5 w-5" />
+                            {isDe ? "Karte zurücksetzen?" : "Reset Map?"}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {isDe
+                                ? "Wähle, ob du nur deine Karten-Markierungen löschen oder eine komplett neue Runde für alle starten möchtest."
+                                : "Choose whether to clear only your map overlays/questions or reset the entire round for everyone."}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-2.5 pt-1">
+                        <Button
+                            type="button"
+                            className="w-full justify-start gap-2 bg-rose-600 hover:bg-rose-700 text-white"
+                            onClick={() => {
+                                resetMapState();
+                                resetMapDialogOpen.set(false);
+                                toast.success(
+                                    isDe
+                                        ? "Karte & Fragen geleert!"
+                                        : "Map & questions cleared!",
+                                    { autoClose: 2000 },
+                                );
+                            }}
+                        >
+                            <Trash2 className="h-4 w-4 shrink-0" />
+                            <span className="text-left">
+                                {isDe
+                                    ? "Nur Karte & Fragen leeren (Lokal)"
+                                    : "Clear Map & Questions Only (Local)"}
+                            </span>
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="w-full justify-start gap-2 border-rose-500/60 text-rose-300 hover:bg-rose-950/60"
+                            onClick={async () => {
+                                resetMapState();
+                                resetDeckForNewRound();
+                                const cur = gameSession.get();
+                                const fresh = createInitialGameSession(
+                                    cur.gameSize,
+                                );
+                                gameSession.set({
+                                    ...fresh,
+                                    teams: cur.teams,
+                                    hiderOrderTeamIds: cur.hiderOrderTeamIds,
+                                    currentHiderTeamId: cur.currentHiderTeamId,
+                                    rounds: cur.rounds,
+                                    sessionUpdatedAt: Date.now(),
+                                });
+                                await broadcastGameSessionSync();
+                                resetMapDialogOpen.set(false);
+                                toast.info(
+                                    isDe
+                                        ? "Komplette Runde & Karte zurückgesetzt!"
+                                        : "Full round & map reset!",
+                                    { autoClose: 2500 },
+                                );
+                            }}
+                        >
+                            <AlertTriangle className="h-4 w-4 shrink-0" />
+                            <span className="text-left">
+                                {isDe
+                                    ? "Komplette Runde zurücksetzen (Timer, Verlauf, Flüche)"
+                                    : "Reset Full Round (Timer, Log, Curses)"}
+                            </span>
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            className="w-full"
+                            onClick={() => resetMapDialogOpen.set(false)}
+                        >
+                            {isDe ? "Abbrechen" : "Cancel"}
+                        </Button>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 };

@@ -44,7 +44,7 @@ import {
     playerNickname,
     playerRole,
     questions,
-    resetMapState,
+    resetMapDialogOpen,
 } from "@/lib/context";
 import { cardMode, resetDeckForNewRound } from "@/lib/deck";
 import {
@@ -768,21 +768,8 @@ export const GameControlModal = () => {
                                     variant="outline"
                                     className="h-7 text-[11px] gap-1 text-rose-400 border-rose-500/40"
                                     onClick={() => {
-                                        if (
-                                            window.confirm(
-                                                isDe
-                                                    ? "Alle Fragen & Markierungen von der Karte löschen?"
-                                                    : "Clear all questions & overlays from map?",
-                                            )
-                                        ) {
-                                            resetMapState();
-                                            toast.info(
-                                                isDe
-                                                    ? "Karte zurückgesetzt"
-                                                    : "Map cleared",
-                                                { autoClose: 2000 },
-                                            );
-                                        }
+                                        gameControlModalOpen.set(false);
+                                        resetMapDialogOpen.set(true);
                                     }}
                                 >
                                     <Trash2 className="h-3.5 w-3.5" />

@@ -506,6 +506,7 @@ export const investigationModalOpen = atom<boolean>(false);
 export const hiderDeckModalOpen = atom<boolean>(false);
 export const gameControlModalOpen = atom<boolean>(false);
 export const rulesDiceModalOpen = atom<boolean>(false);
+export const resetMapDialogOpen = atom<boolean>(false);
 
 export function applyRegionPreset(presetKey: RegionPresetKey) {
     const cfg = AUSTRIA_PRESETS[presetKey];
@@ -529,6 +530,7 @@ export function resetMapState() {
     questions.set([]);
     polyGeoJSON.set(null);
     mapGeoJSON.set(null);
+    permanentOverlay.set(null);
     questionFinishedMapData.set(null);
     quickThermoStart.set(null);
     drawingQuestionKey.set(-1);
@@ -543,6 +545,11 @@ export function resetMapState() {
                 map.removeLayer(layer);
             }
         });
+        const preset = gamePreset.get();
+        if (preset === "vienna" || preset === "austria") {
+            const cfg = AUSTRIA_PRESETS[preset];
+            map.setView(cfg.center, cfg.zoom);
+        }
     }
 }
 

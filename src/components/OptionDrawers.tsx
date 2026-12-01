@@ -39,7 +39,7 @@ import {
     planningModeEnabled,
     polyGeoJSON,
     questions,
-    resetMapState,
+    resetMapDialogOpen,
     showTutorial,
     thunderforestApiKey,
     useCustomStations,
@@ -469,18 +469,8 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                                     variant="destructive"
                                     className="gap-1"
                                     onClick={() => {
-                                        if (
-                                            window.confirm(
-                                                "Alle Fragen & Markierungen von der Karte löschen? / Clear all questions & overlays from the map?",
-                                            )
-                                        ) {
-                                            resetMapState();
-                                            setOptionsOpen(false);
-                                            toast.info(
-                                                "Karte zurückgesetzt / Map cleared",
-                                                { autoClose: 2000 },
-                                            );
-                                        }
+                                        setOptionsOpen(false);
+                                        resetMapDialogOpen.set(true);
                                     }}
                                 >
                                     <RotateCcw className="h-3.5 w-3.5" />

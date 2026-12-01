@@ -1,6 +1,5 @@
 import { useStore } from "@nanostores/react";
 import { Inbox, RotateCcw, SidebarCloseIcon } from "lucide-react";
-import { toast } from "react-toastify";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +18,7 @@ import {
     isLoading,
     playerRole,
     questions,
-    resetMapState,
+    resetMapDialogOpen,
     save,
     triggerLocalRefresh,
 } from "@/lib/context";
@@ -46,19 +45,8 @@ export const QuestionSidebar = () => {
     const isDe = lang === "de";
 
     const handleResetMap = () => {
-        if (
-            window.confirm(
-                isDe
-                    ? "Alle Fragen & Markierungen von der Karte löschen?"
-                    : "Clear all questions & overlays from the map?",
-            )
-        ) {
-            resetMapState();
-            toast.info(
-                isDe ? "Karte zurückgesetzt" : "Map cleared",
-                { autoClose: 2000 },
-            );
-        }
+        SidebarContext.get().setOpenMobile(false);
+        resetMapDialogOpen.set(true);
     };
 
     return (
