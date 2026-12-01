@@ -2,7 +2,7 @@ import mqtt, { type MqttClient } from "mqtt";
 import { atom } from "nanostores";
 import { toast } from "react-toastify";
 
-import { type RegionPresetKey } from "@/lib/austria-data";
+import { AUSTRIA_PRESETS, type RegionPresetKey } from "@/lib/austria-data";
 import { triggerGameAlert } from "@/lib/alerts";
 import {
     applyRegionPreset,
@@ -10,6 +10,9 @@ import {
     gamePreset,
     type GpsPoint,
     hiderMode,
+    hidingRadius,
+    hidingRadiusUnits,
+    leafletMapContext,
     myTeamId,
     peerSeekerLocations,
     pendingIncomingQuestions,
@@ -369,6 +372,26 @@ const mySenderId =
 function inferCategoryFromQuestion(q: Question): QuestionCategory {
     if (q.id === "radius") return "radar";
     return q.id;
+}
+
+function applyIncomingRegionAndSize(session: GameSessionState) {
+    const region = session.regionPreset;
+    if (
+        (region === "vienna" || region === "austria") &&
+        gamePreset.get() !== region
+    ) {
+        applyRegionPreset(region);
+        const cfg = AUSTRIA_PRESETS[region];
+        const map = leafletMapContext.get();
+        if (map) {
+            map.setView(cfg.center, cfg.zoom);
+        }
+    }
+    const sizeCfg = GAME_SIZE_CONFIG[session.gameSize];
+    if (sizeCfg) {
+        hidingRadius.set(sizeCfg.hidingZoneRadiusMeters / 1000);
+        hidingRadiusUnits.set("kilometers");
+    }
 }
 
 function finalizeAnsweredQuestionInSession(params: {
@@ -1086,6 +1109,7 @@ class LiveRoomManager {
                                   envelope.ts,
                               );
                         gameSession.set(adjusted);
+                        applyIncomingRegionAndSize(adjusted);
                         syncRoleFromTeamBinding(adjusted);
                         if (adjusted.activeQuestion) {
                             void hydrateHiderPendingFromActiveQuestion(
@@ -1117,6 +1141,7 @@ class LiveRoomManager {
                     envelope.ts,
                 );
                 gameSession.set(adjusted);
+                applyIncomingRegionAndSize(adjusted);
                 syncRoleFromTeamBinding(adjusted);
 
                 // Detect automatic team rotation after a team was caught ("Gefunden!")

@@ -3,6 +3,7 @@ import {
     Bell,
     CheckCircle2,
     Flag,
+    Lock,
     Pause,
     Play,
     Plus,
@@ -61,6 +62,7 @@ import {
     removeTeam,
     setCurrentHiderTeam,
     setGameSizeRule,
+    setSessionRegionPreset,
     startHidingPeriod,
     startSeekingPhase,
     syncRoleFromTeamBinding,
@@ -399,70 +401,116 @@ export const GameControlModal = () => {
 
                     {/* Quick Region + Size + Role */}
                     <div className="rounded-lg border p-3 space-y-2.5">
-                        <div className="font-semibold">
-                            {isDe ? "Region & Spielgröße" : "Region & Game Size"}
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                            <Button
-                                size="sm"
-                                variant={
-                                    $preset === "vienna" ? "default" : "outline"
-                                }
-                                onClick={() => {
-                                    applyRegionPreset("vienna");
-                                    setGameSizeRule("medium");
-                                    if (map) map.setView([48.2082, 16.3738], 12);
-                                    void broadcastGameSessionSync();
-                                }}
-                            >
-                                🏙️ {isDe ? "Wien" : "Vienna"}
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant={
-                                    $preset === "austria"
-                                        ? "default"
-                                        : "outline"
-                                }
-                                onClick={() => {
-                                    applyRegionPreset("austria");
-                                    setGameSizeRule("large");
-                                    if (map) map.setView([47.5162, 14.5501], 7);
-                                    void broadcastGameSessionSync();
-                                }}
-                            >
-                                🇦🇹 {isDe ? "Österreich" : "Austria"}
-                            </Button>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-1.5">
-                            {(["small", "medium", "large"] as GameSize[]).map(
-                                (sz) => {
-                                    const c = GAME_SIZE_CONFIG[sz];
-                                    return (
-                                        <Button
-                                            key={sz}
-                                            size="sm"
-                                            variant={
-                                                $session.gameSize === sz
-                                                    ? "default"
-                                                    : "outline"
-                                            }
-                                            className="flex flex-col h-auto py-1.5"
-                                            onClick={() => handleSizeSelect(sz)}
-                                        >
-                                            <span className="font-bold">
-                                                {isDe ? c.labelDe : c.labelEn}
-                                            </span>
-                                            <span className="text-[10px] opacity-75">
-                                                {c.hidingPeriodMin}m ·{" "}
-                                                {c.hidingZoneRadiusMeters}m
-                                            </span>
-                                        </Button>
-                                    );
-                                },
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold">
+                                {isDe ? "Region & Spielgröße" : "Region & Game Size"}
+                            </span>
+                            {$room.connected && (
+                                <Badge
+                                    variant="secondary"
+                                    className="gap-1 text-[11px]"
+                                >
+                                    <Lock className="h-3 w-3 text-amber-400" />
+                                    {$preset === "austria"
+                                        ? isDe
+                                            ? "Österreich"
+                                            : "Austria"
+                                        : isDe
+                                          ? "Wien"
+                                          : "Vienna"}{" "}
+                                    · {cfg.shortLabel}
+                                </Badge>
                             )}
                         </div>
+                        {$room.connected ? (
+                            <p className="text-[11px] text-muted-foreground">
+                                {isDe
+                                    ? "Spielmodus ist für diesen Live-Raum fixiert (wird beim Erstellen eines neuen Raums festgelegt)."
+                                    : "Game mode is locked for this Live Room (set when creating a new room)."}
+                            </p>
+                        ) : (
+                            <>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <Button
+                                        size="sm"
+                                        variant={
+                                            $preset === "vienna"
+                                                ? "default"
+                                                : "outline"
+                                        }
+                                        onClick={() => {
+                                            applyRegionPreset("vienna");
+                                            setSessionRegionPreset("vienna");
+                                            setGameSizeRule("medium");
+                                            if (map)
+                                                map.setView(
+                                                    [48.2082, 16.3738],
+                                                    12,
+                                                );
+                                        }}
+                                    >
+                                        🏙️ {isDe ? "Wien" : "Vienna"}
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant={
+                                            $preset === "austria"
+                                                ? "default"
+                                                : "outline"
+                                        }
+                                        onClick={() => {
+                                            applyRegionPreset("austria");
+                                            setSessionRegionPreset("austria");
+                                            setGameSizeRule("large");
+                                            if (map)
+                                                map.setView(
+                                                    [47.5162, 14.5501],
+                                                    7,
+                                                );
+                                        }}
+                                    >
+                                        🇦🇹 {isDe ? "Österreich" : "Austria"}
+                                    </Button>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-1.5">
+                                    {(
+                                        [
+                                            "small",
+                                            "medium",
+                                            "large",
+                                        ] as GameSize[]
+                                    ).map((sz) => {
+                                        const c = GAME_SIZE_CONFIG[sz];
+                                        return (
+                                            <Button
+                                                key={sz}
+                                                size="sm"
+                                                variant={
+                                                    $session.gameSize === sz
+                                                        ? "default"
+                                                        : "outline"
+                                                }
+                                                className="flex flex-col h-auto py-1.5"
+                                                onClick={() =>
+                                                    handleSizeSelect(sz)
+                                                }
+                                            >
+                                                <span className="font-bold">
+                                                    {isDe
+                                                        ? c.labelDe
+                                                        : c.labelEn}
+                                                </span>
+                                                <span className="text-[10px] opacity-75">
+                                                    {c.hidingPeriodMin}m ·{" "}
+                                                    {c.hidingZoneRadiusMeters}m
+                                                </span>
+                                            </Button>
+                                        );
+                                    })}
+                                </div>
+                            </>
+                        )}
 
                         <div className="rounded-md border border-border/70 bg-muted/40 p-2 text-[11px] space-y-1">
                             <div className="font-semibold text-foreground">

@@ -363,9 +363,13 @@ describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
         const reset = resetEntireGameSession({
             keepTeams: false,
             keepRounds: false,
+            gameSize: "small",
+            regionPreset: "austria",
         });
         expect(reset.phase).toBe("setup");
         expect(reset.rounds).toEqual([]);
+        expect(reset.gameSize).toBe("small");
+        expect(reset.regionPreset).toBe("austria");
     });
 
     it("schedules and cancels delayed Hider answers right before deadlineAt", () => {

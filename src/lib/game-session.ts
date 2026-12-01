@@ -90,6 +90,7 @@ export interface RoundScoreEntry {
 
 export interface GameSessionState {
     gameSize: GameSize;
+    regionPreset: "vienna" | "austria";
     phase: GamePhase;
     phaseBeforePause: GamePhase | null;
     teams: TeamEntry[];
@@ -119,10 +120,12 @@ const DEFAULT_TEAMS: TeamEntry[] = [
 
 export function createInitialGameSession(
     gameSize: GameSize = "medium",
+    regionPreset: "vienna" | "austria" = "vienna",
 ): GameSessionState {
     const teams = DEFAULT_TEAMS.map((t) => ({ ...t }));
     return {
         gameSize,
+        regionPreset,
         phase: "setup",
         phaseBeforePause: null,
         teams,
@@ -156,7 +159,10 @@ export const gameSession = persistentAtom<GameSessionState>(
                 if (!parsed || !parsed.gameSize) {
                     return createInitialGameSession("medium");
                 }
-                const base = createInitialGameSession(parsed.gameSize);
+                const base = createInitialGameSession(
+                    parsed.gameSize,
+                    parsed.regionPreset === "austria" ? "austria" : "vienna",
+                );
                 const teams =
                     Array.isArray(parsed.teams) && parsed.teams.length > 0
                         ? parsed.teams
@@ -531,7 +537,10 @@ export function markHiderCaughtAndRotate(
         : -1;
     const nextHiderId =
         order.length > 0 ? order[(curIdx + 1) % order.length] : null;
-    const fresh = createInitialGameSession(afterCatch.gameSize);
+    const fresh = createInitialGameSession(
+        afterCatch.gameSize,
+        afterCatch.regionPreset,
+    );
     const next: GameSessionState = {
         ...fresh,
         teams: afterCatch.teams,
@@ -571,9 +580,16 @@ export function clearQuestionLogAndActive(now = Date.now()): GameSessionState {
 export function resetEntireGameSession(options?: {
     keepTeams?: boolean;
     keepRounds?: boolean;
+    gameSize?: GameSize;
+    regionPreset?: "vienna" | "austria";
 }): GameSessionState {
     const cur = gameSession.get();
-    const fresh = createInitialGameSession(cur.gameSize);
+    const size = options?.gameSize ?? cur.gameSize;
+    const region = options?.regionPreset ?? cur.regionPreset ?? "vienna";
+    const cfg = GAME_SIZE_CONFIG[size];
+    hidingRadius.set(cfg.hidingZoneRadiusMeters / 1000);
+    hidingRadiusUnits.set("kilometers");
+    const fresh = createInitialGameSession(size, region);
     const next: GameSessionState = {
         ...fresh,
         teams: options?.keepTeams ? cur.teams : fresh.teams,
@@ -588,6 +604,19 @@ export function resetEntireGameSession(options?: {
     };
     gameSession.set(next);
     syncRoleFromTeamBinding(next);
+    return next;
+}
+
+export function setSessionRegionPreset(
+    preset: "vienna" | "austria",
+): GameSessionState {
+    const cur = gameSession.get();
+    const next: GameSessionState = {
+        ...cur,
+        regionPreset: preset,
+        sessionUpdatedAt: Date.now(),
+    };
+    gameSession.set(next);
     return next;
 }
 

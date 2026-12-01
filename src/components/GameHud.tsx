@@ -456,63 +456,94 @@ export const GameHud = () => {
                         data-tutorial-id="region-size-bar"
                         className="flex items-center gap-1"
                     >
-                        <div className="flex items-center rounded-full bg-slate-800 p-0.5">
-                            <button
-                                type="button"
-                                onClick={() => handleSwitchPreset("vienna")}
-                                className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                                    $preset === "vienna"
-                                        ? "bg-blue-600 text-white"
-                                        : "text-slate-300 hover:text-white"
-                                }`}
+                        {$room.connected ? (
+                            <div
+                                className="flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-200"
+                                title={
+                                    isDe
+                                        ? "Region & Spielgröße sind für diesen Raum fixiert (beim Erstellen eines neuen Raums wählbar)"
+                                        : "Region & game size are locked for this room (chosen on room creation)"
+                                }
                             >
-                                {t.presetVienna}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => handleSwitchPreset("austria")}
-                                className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                                    $preset === "austria"
-                                        ? "bg-blue-600 text-white"
-                                        : "text-slate-300 hover:text-white"
-                                }`}
-                            >
-                                {t.presetAustria}
-                            </button>
-                        </div>
+                                <Lock className="h-3 w-3 text-amber-400" />
+                                <span>
+                                    {$preset === "austria"
+                                        ? "AT"
+                                        : t.presetVienna}
+                                </span>
+                                <span className="text-amber-400 font-bold">
+                                    · {sizeCfg.shortLabel}
+                                </span>
+                            </div>
+                        ) : (
+                            <>
+                                <div className="flex items-center rounded-full bg-slate-800 p-0.5">
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            handleSwitchPreset("vienna")
+                                        }
+                                        className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                                            $preset === "vienna"
+                                                ? "bg-blue-600 text-white"
+                                                : "text-slate-300 hover:text-white"
+                                        }`}
+                                    >
+                                        {t.presetVienna}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            handleSwitchPreset("austria")
+                                        }
+                                        className={`rounded-full px-2 py-0.5 text-xs font-medium transition ${
+                                            $preset === "austria"
+                                                ? "bg-blue-600 text-white"
+                                                : "text-slate-300 hover:text-white"
+                                        }`}
+                                    >
+                                        {t.presetAustria}
+                                    </button>
+                                </div>
 
-                        {/* Direct 1-Tap S | M | L Game Size Switcher */}
-                        <div
-                            className="flex items-center rounded-full bg-slate-800 p-0.5"
-                            title={
-                                isDe
-                                    ? "Spielgröße wählen (Klein / Mittel / Groß)"
-                                    : "Select game size (Small / Medium / Large)"
-                            }
-                        >
-                            {(["small", "medium", "large"] as GameSize[]).map(
-                                (sz) => {
-                                    const c = GAME_SIZE_CONFIG[sz];
-                                    const active = $session.gameSize === sz;
-                                    return (
-                                        <button
-                                            key={sz}
-                                            type="button"
-                                            onClick={() =>
-                                                handleSwitchGameSize(sz)
-                                            }
-                                            className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold transition ${
-                                                active
-                                                    ? "bg-amber-500 text-slate-950"
-                                                    : "text-slate-300 hover:text-white"
-                                            }`}
-                                        >
-                                            {c.shortLabel}
-                                        </button>
-                                    );
-                                },
-                            )}
-                        </div>
+                                {/* Direct 1-Tap S | M | L Game Size Switcher (Solo/Offline) */}
+                                <div
+                                    className="flex items-center rounded-full bg-slate-800 p-0.5"
+                                    title={
+                                        isDe
+                                            ? "Spielgröße wählen (Klein / Mittel / Groß)"
+                                            : "Select game size (Small / Medium / Large)"
+                                    }
+                                >
+                                    {(
+                                        [
+                                            "small",
+                                            "medium",
+                                            "large",
+                                        ] as GameSize[]
+                                    ).map((sz) => {
+                                        const c = GAME_SIZE_CONFIG[sz];
+                                        const active = $session.gameSize === sz;
+                                        return (
+                                            <button
+                                                key={sz}
+                                                type="button"
+                                                onClick={() =>
+                                                    handleSwitchGameSize(sz)
+                                                }
+                                                className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                                    active
+                                                        ? "bg-amber-500 text-slate-950"
+                                                        : "text-slate-300 hover:text-white"
+                                                }`}
+                                            >
+                                                {c.shortLabel}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </>
+                        )}
                     </div>
 
                     <button

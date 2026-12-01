@@ -3,6 +3,7 @@ import {
     Check,
     Copy,
     EyeOff,
+    Lock,
     LogOut,
     MessageCircle,
     Play,
@@ -32,11 +33,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { AUSTRIA_PRESETS } from "@/lib/austria-data";
 import {
     applyRegionPreset,
     autoReplyInRoom,
     gameControlModalOpen,
     gamePreset,
+    leafletMapContext,
     liveRoomModalOpen,
     myTeamId,
     playerNickname,
@@ -67,6 +70,7 @@ import {
     normalizeRoomCode,
     roomState,
 } from "@/lib/room";
+import { GAME_SIZE_CONFIG, type GameSize } from "@/lib/rules";
 
 export const LiveRoomModal = () => {
     const open = useStore(liveRoomModalOpen);
@@ -84,6 +88,10 @@ export const LiveRoomModal = () => {
     const [tab, setTab] = useState<"create" | "join">("create");
     const [joinCode, setJoinCode] = useState("");
     const [draftName, setDraftName] = useState($nickname || "");
+    const [draftPreset, setDraftPreset] = useState<"vienna" | "austria">(
+        $preset === "austria" ? "austria" : "vienna",
+    );
+    const [draftSize, setDraftSize] = useState<GameSize>($session.gameSize);
     const [qrDataUrl, setQrDataUrl] = useState<string>("");
     const [copied, setCopied] = useState(false);
     const [joinedViaLink, setJoinedViaLink] = useState(false);
@@ -148,12 +156,21 @@ export const LiveRoomModal = () => {
         const code = generateRoomCode();
         const trimmed = draftName.trim();
         if (trimmed) playerNickname.set(trimmed);
+        // Fix Region & Game Size for the entire lifetime of this room
+        applyRegionPreset(draftPreset);
+        const map = leafletMapContext.get();
+        if (map) {
+            const cfg = AUSTRIA_PRESETS[draftPreset];
+            map.setView(cfg.center, cfg.zoom);
+        }
         // Creating a new room always resets the entire game cleanly
         resetMapState({ clearHiderSpot: true });
         resetDeckForNewRound();
         const fresh = resetEntireGameSession({
             keepTeams: false,
             keepRounds: false,
+            gameSize: draftSize,
+            regionPreset: draftPreset,
         });
         if (fresh.teams.length > 0) {
             myTeamId.set(fresh.teams[0].id);
@@ -281,31 +298,87 @@ export const LiveRoomModal = () => {
                                         <Button
                                             type="button"
                                             variant={
-                                                $preset === "vienna"
+                                                draftPreset === "vienna"
                                                     ? "default"
                                                     : "outline"
                                             }
-                                            onClick={() =>
-                                                applyRegionPreset("vienna")
-                                            }
+                                            onClick={() => {
+                                                setDraftPreset("vienna");
+                                                setDraftSize("medium");
+                                            }}
                                         >
                                             {t.presetViennaFull}
                                         </Button>
                                         <Button
                                             type="button"
                                             variant={
-                                                $preset === "austria"
+                                                draftPreset === "austria"
                                                     ? "default"
                                                     : "outline"
                                             }
-                                            onClick={() =>
-                                                applyRegionPreset("austria")
-                                            }
+                                            onClick={() => {
+                                                setDraftPreset("austria");
+                                                setDraftSize("large");
+                                            }}
                                         >
                                             {t.presetAustriaFull}
                                         </Button>
                                     </div>
                                 </div>
+
+                                <div className="space-y-2">
+                                    <Label>
+                                        {isDe
+                                            ? "Spielgröße (für diesen Raum fixiert)"
+                                            : "Game Size (locked for this room)"}
+                                    </Label>
+                                    <div className="grid grid-cols-3 gap-1.5">
+                                        {(
+                                            [
+                                                "small",
+                                                "medium",
+                                                "large",
+                                            ] as GameSize[]
+                                        ).map((sz) => {
+                                            const c = GAME_SIZE_CONFIG[sz];
+                                            return (
+                                                <Button
+                                                    key={sz}
+                                                    type="button"
+                                                    size="sm"
+                                                    variant={
+                                                        draftSize === sz
+                                                            ? "default"
+                                                            : "outline"
+                                                    }
+                                                    className="flex flex-col h-auto py-1.5"
+                                                    onClick={() =>
+                                                        setDraftSize(sz)
+                                                    }
+                                                >
+                                                    <span className="font-bold">
+                                                        {isDe
+                                                            ? c.labelDe
+                                                            : c.labelEn}
+                                                    </span>
+                                                    <span className="text-[10px] opacity-75">
+                                                        {c.hidingPeriodMin}m ·{" "}
+                                                        {
+                                                            c.hidingZoneRadiusMeters
+                                                        }
+                                                        m
+                                                    </span>
+                                                </Button>
+                                            );
+                                        })}
+                                    </div>
+                                    <p className="text-[11px] text-muted-foreground">
+                                        {isDe
+                                            ? "Wird beim Erstellen fixiert und für alle Mitspieler übernommen — kein versehentliches Umstellen während des Spiels."
+                                            : "Locked when the room is created and synced to everyone — cannot be switched accidentally mid-game."}
+                                    </p>
+                                </div>
+
                                 <Button
                                     type="button"
                                     className="w-full"
@@ -686,6 +759,35 @@ export const LiveRoomModal = () => {
                                     <div className="mt-0.5 text-[11px] text-emerald-500">
                                         {statusText}
                                     </div>
+                                    <Badge
+                                        variant="secondary"
+                                        className="mt-1.5 gap-1 text-[11px]"
+                                    >
+                                        <Lock className="h-3 w-3" />
+                                        {$preset === "austria"
+                                            ? isDe
+                                                ? "Österreich"
+                                                : "Austria"
+                                            : isDe
+                                              ? "Wien"
+                                              : "Vienna"}{" "}
+                                        ·{" "}
+                                        {
+                                            GAME_SIZE_CONFIG[$session.gameSize]
+                                                .shortLabel
+                                        }{" "}
+                                        (
+                                        {
+                                            GAME_SIZE_CONFIG[$session.gameSize]
+                                                .hidingPeriodMin
+                                        }
+                                        m ·{" "}
+                                        {
+                                            GAME_SIZE_CONFIG[$session.gameSize]
+                                                .hidingZoneRadiusMeters
+                                        }
+                                        m)
+                                    </Badge>
                                 </div>
                                 {qrDataUrl && (
                                     <img
