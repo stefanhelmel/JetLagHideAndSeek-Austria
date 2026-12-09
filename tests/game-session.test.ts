@@ -17,7 +17,11 @@ import {
     quickThermoStart,
     resetMapState,
 } from "../src/lib/context";
-import { hiderDeckState, resetDeckForNewRound } from "../src/lib/deck";
+import {
+    cardMode,
+    hiderDeckState,
+    resetDeckForNewRound,
+} from "../src/lib/deck";
 import {
     adjustSessionTimestampsForClockOffset,
     advanceToNextHiderTeam,
@@ -41,11 +45,14 @@ import {
 import {
     cancelScheduledHiderAnswer,
     hydrateHiderPendingFromActiveQuestion,
+    mergeRemoteQuestions,
+    randomizeActiveQuestion,
     roomState,
     scheduleHiderAnswerAtDeadline,
     sendHiderAnswer,
 } from "../src/lib/room";
 import { getDrawPlan } from "../src/lib/rules";
+import { questionSchema } from "../src/maps/schema";
 
 describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
     afterEach(() => {
@@ -476,5 +483,114 @@ describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
             status: "disconnected",
             roomCode: "",
         });
+    });
+
+    it("merges remote map questions by key without dropping existing local filters", () => {
+        const q1 = questionSchema.parse({
+            id: "radius",
+            key: 101,
+            data: { lat: 48.2, lng: 16.37, radius: 1, unit: "kilometers", within: true },
+        });
+        const q2 = questionSchema.parse({
+            id: "radius",
+            key: 102,
+            data: { lat: 48.21, lng: 16.38, radius: 2, unit: "kilometers", within: false },
+        });
+        const q1Updated = questionSchema.parse({
+            id: "radius",
+            key: 101,
+            data: { lat: 48.2, lng: 16.37, radius: 1, unit: "kilometers", within: false },
+        });
+
+        const merged = mergeRemoteQuestions([q1], [q1Updated, q2]);
+        expect(merged).toHaveLength(2);
+        expect(merged[0].key).toBe(101);
+        if (merged[0].id === "radius") {
+            expect(merged[0].data.within).toBe(false);
+        }
+        expect(merged[1].key).toBe(102);
+    });
+
+    it("clears activeQuestion and bumps sessionUpdatedAt on randomizeActiveQuestion to avoid Seeker deadlock", async () => {
+        playerRole.set("hider");
+        const now = Date.now();
+        gameSession.set({
+            ...gameSession.get(),
+            phase: "seeking",
+            sessionUpdatedAt: 1000,
+            activeQuestion: {
+                requestId: "req-rand",
+                catalogId: "match-bezirk",
+                category: "matching",
+                titleDe: "Gleicher Bezirk?",
+                titleEn: "Same District?",
+                askedBy: "Max",
+                askedAt: now,
+                deadlineAt: now + 300_000,
+                askCount: 1,
+                isPhoto: false,
+                overdueForfeited: false,
+            },
+        });
+        pendingIncomingQuestions.set([
+            {
+                requestId: "req-rand",
+                askedBy: "Max",
+                receivedAt: now,
+                catalogId: "match-bezirk",
+                category: "matching",
+                titleDe: "Gleicher Bezirk?",
+                titleEn: "Same District?",
+                verdictDe: "JA",
+                verdictEn: "YES",
+            },
+        ]);
+
+        const ok = await randomizeActiveQuestion("req-rand");
+        expect(ok).toBe(true);
+        expect(gameSession.get().activeQuestion).toBeNull();
+        expect(gameSession.get().sessionUpdatedAt).toBeGreaterThan(1000);
+        expect(pendingIncomingQuestions.get()).toHaveLength(0);
+    });
+
+    it("uses manualBonusMinutes when a Seeker triggers caught in digital card mode, and hand bonus when Hider does", () => {
+        resetDeckForNewRound();
+        const prevMode = cardMode.get();
+        cardMode.set("digital");
+        hiderDeckState.set({
+            ...hiderDeckState.get(),
+            hand: [
+                {
+                    instanceId: "tb-1",
+                    defId: "time-2",
+                    type: "time",
+                },
+            ],
+        });
+
+        playerRole.set("seeker");
+        gameSession.set({
+            ...createInitialGameSession("medium"),
+            phase: "seeking",
+            manualBonusMinutes: 14,
+            runAccumulatedMs: 600_000,
+        });
+        const bySeeker = markHiderCaught("Team 1");
+        expect(bySeeker.score.bonusMinutes).toBe(14);
+        expect(bySeeker.score.totalMs).toBe(600_000 + 14 * 60_000);
+
+        playerRole.set("hider");
+        gameSession.set({
+            ...createInitialGameSession("medium"),
+            phase: "seeking",
+            manualBonusMinutes: 0,
+            runAccumulatedMs: 600_000,
+        });
+        const byHider = markHiderCaught("Team 1");
+        // Medium game tb_m = 6 min
+        expect(byHider.score.bonusMinutes).toBe(6);
+        expect(byHider.score.totalMs).toBe(600_000 + 6 * 60_000);
+
+        cardMode.set(prevMode);
     });
 });

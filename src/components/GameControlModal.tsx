@@ -108,7 +108,7 @@ export const GameControlModal = () => {
     const cfg = GAME_SIZE_CONFIG[$session.gameSize];
     const runMs = getCurrentRunMs($session, now);
     const previewBonusMin =
-        $cardMode === "digital"
+        $cardMode === "digital" && $role === "hider"
             ? calculateHandTimeBonusMinutes($deckState.hand, $session.gameSize)
             : $session.manualBonusMinutes;
     const previewTotalMs = runMs + previewBonusMin * 60_000;
@@ -889,35 +889,50 @@ export const GameControlModal = () => {
                                             {formatDurationMs(previewTotalMs)}
                                         </b>
                                     </div>
-                                    {$cardMode === "physical" && (
-                                        <div className="flex items-center gap-2">
-                                            <span>
-                                                {isDe
-                                                    ? "Echte-Karten Bonus (Min.):"
-                                                    : "Physical Bonus (min):"}
-                                            </span>
-                                            <Input
-                                                type="number"
-                                                min={0}
-                                                className="h-6 w-20 text-xs"
-                                                value={
-                                                    $session.manualBonusMinutes
-                                                }
-                                                onChange={(e) =>
-                                                    gameSession.set({
-                                                        ...$session,
-                                                        manualBonusMinutes:
-                                                            Math.max(
-                                                                0,
-                                                                parseInt(
-                                                                    e.target
-                                                                        .value,
-                                                                    10,
-                                                                ) || 0,
-                                                            ),
-                                                    })
-                                                }
-                                            />
+                                    {($cardMode === "physical" ||
+                                        $role !== "hider") && (
+                                        <div className="space-y-1">
+                                            <div className="flex items-center gap-2">
+                                                <span>
+                                                    {$cardMode === "physical"
+                                                        ? isDe
+                                                            ? "Echte-Karten Bonus (Min.):"
+                                                            : "Physical Bonus (min):"
+                                                        : isDe
+                                                          ? "Verstecker-Zeitbonus (Min.):"
+                                                          : "Hider Time Bonus (min):"}
+                                                </span>
+                                                <Input
+                                                    type="number"
+                                                    min={0}
+                                                    className="h-6 w-20 text-xs"
+                                                    value={
+                                                        $session.manualBonusMinutes
+                                                    }
+                                                    onChange={(e) =>
+                                                        gameSession.set({
+                                                            ...$session,
+                                                            manualBonusMinutes:
+                                                                Math.max(
+                                                                    0,
+                                                                    parseInt(
+                                                                        e.target
+                                                                            .value,
+                                                                        10,
+                                                                    ) || 0,
+                                                                ),
+                                                        })
+                                                    }
+                                                />
+                                            </div>
+                                            {$cardMode === "digital" &&
+                                                $role !== "hider" && (
+                                                    <p className="text-[10px] text-amber-200/80">
+                                                        {isDe
+                                                            ? "Digitale Handkarten sind geheim — frage den Verstecker nach seinen Bonus-Minuten (oder lass ihn selbst auf „Gefunden!“ tippen)."
+                                                            : "Digital cards are private — enter Hider's announced bonus minutes (or have Hider confirm Caught!)."}
+                                                    </p>
+                                                )}
                                         </div>
                                     )}
                                     <p className="text-muted-foreground">

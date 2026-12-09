@@ -484,7 +484,7 @@ export function markHiderCaught(
     const resolvedName =
         hiderName?.trim() || activeTeam?.name || "Verstecker / Hider";
     const bonusMinutes =
-        cardMode.get() === "digital"
+        cardMode.get() === "digital" && playerRole.get() === "hider"
             ? calculateHandTimeBonusMinutes(
                   hiderDeckState.get().hand,
                   cur.gameSize,

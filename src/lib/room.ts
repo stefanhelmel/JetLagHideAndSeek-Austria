@@ -54,7 +54,12 @@ import {
     rollRandomUnaskedQuestion,
 } from "@/lib/rules";
 import { evaluateQuestionAgainstHider } from "@/maps/evaluate";
-import { type Question, questionSchema, questionsSchema } from "@/maps/schema";
+import {
+    type Question,
+    type Questions,
+    questionSchema,
+    questionsSchema,
+} from "@/maps/schema";
 
 const ROOM_PREFIXES = ["WIEN", "DONAU", "ALPEN", "PRATER", "GRAZ"];
 const MQTT_BROKERS = [
@@ -1135,30 +1140,39 @@ class LiveRoomManager {
                 ) {
                     applyRegionPreset(body.preset);
                 }
-                if (
-                    Array.isArray(body.questions) &&
-                    body.questions.length > 0 &&
-                    questions.get().length === 0
-                ) {
-                    try {
-                        const parsed = questionsSchema.parse(body.questions);
-                        questions.set(parsed);
-                    } catch {
-                        // Ignore invalid remote state
+                const localSessForSync = gameSession.get();
+                const incomingSyncTs = body.session?.sessionUpdatedAt ?? 0;
+                const localSyncTs = localSessForSync.sessionUpdatedAt ?? 0;
+                const shouldApplySession = Boolean(
+                    body.session &&
+                        (incomingSyncTs > localSyncTs ||
+                            (localSessForSync.phase === "setup" &&
+                                body.session.phase !== "setup") ||
+                            (incomingSyncTs === 0 &&
+                                localSyncTs === 0 &&
+                                localSessForSync.phase === "setup")),
+                );
+                if (Array.isArray(body.questions)) {
+                    if (
+                        body.questions.length === 0 &&
+                        body.session &&
+                        body.session.questionLog.length === 0 &&
+                        shouldApplySession
+                    ) {
+                        questions.set([]);
+                    } else if (body.questions.length > 0) {
+                        try {
+                            const parsed = questionsSchema.parse(body.questions);
+                            questions.set(
+                                mergeRemoteQuestions(questions.get(), parsed),
+                            );
+                        } catch {
+                            // Ignore invalid remote state
+                        }
                     }
                 }
                 if (body.session) {
-                    const localSess = gameSession.get();
-                    const incomingTs = body.session.sessionUpdatedAt ?? 0;
-                    const localTs = localSess.sessionUpdatedAt ?? 0;
-                    const shouldApply =
-                        incomingTs > localTs ||
-                        (localSess.phase === "setup" &&
-                            body.session.phase !== "setup") ||
-                        (incomingTs === 0 &&
-                            localTs === 0 &&
-                            localSess.phase === "setup");
-                    if (shouldApply) {
+                    if (shouldApplySession) {
                         const adjusted = body.isRetainedSnapshot
                             ? body.session
                             : adjustSessionTimestampsForClockOffset(
@@ -1217,6 +1231,20 @@ class LiveRoomManager {
                         messageDe: `Rollen automatisch gewechselt → Nächster Verstecker: ${nextTeam?.name || "Nächstes Team"}!`,
                         messageEn: `Roles automatically rotated → Next Hider: ${nextTeam?.name || "Next team"}!`,
                     });
+                } else {
+                    if (
+                        adjusted.questionLog.length === 0 &&
+                        !adjusted.activeQuestion &&
+                        (localSess.questionLog.length > 0 ||
+                            questions.get().length > 0)
+                    ) {
+                        resetMapState({
+                            clearHiderSpot: adjusted.phase === "setup",
+                        });
+                    }
+                    if (prevPhase !== "setup" && adjusted.phase === "setup") {
+                        resetDeckForNewRound();
+                    }
                 }
 
                 if (adjusted.activeQuestion) {
@@ -1729,34 +1757,26 @@ class LiveRoomManager {
             }
             case "QUESTION_RANDOMIZE": {
                 const cur = gameSession.get();
-                const deadlineAt = getResponseDeadlineMs(
-                    body.newSpec.category,
-                    cur.gameSize,
-                );
                 gameSession.set({
                     ...cur,
-                    activeQuestion: {
-                        requestId: body.requestId,
-                        catalogId: body.newSpec.catalogId,
-                        category: body.newSpec.category,
-                        titleDe: body.newSpec.titleDe,
-                        titleEn: body.newSpec.titleEn,
-                        askedBy: cur.activeQuestion?.askedBy || "Seeker",
-                        askedAt: Date.now(),
-                        deadlineAt,
-                        askCount: 1,
-                        isPhoto: body.newSpec.category === "photo",
-                        overdueForfeited: false,
-                    },
+                    activeQuestion: null,
+                    sessionUpdatedAt: Date.now(),
+                });
+                const curRoom = roomState.get();
+                roomState.set({
+                    ...curRoom,
+                    pendingRequestIds: curRoom.pendingRequestIds.filter(
+                        (id) => id !== body.requestId,
+                    ),
                 });
                 triggerGameAlert({
                     kind: "randomize",
                     titleDe: `RANDOMIZE! Neue Frage: ${body.newSpec.titleDe}`,
                     titleEn: `RANDOMIZE! New Question: ${body.newSpec.titleEn}`,
                     messageDe:
-                        "Ursprüngliche Frage ersetzt (bleibt ungestellt). Bitte neue Frage auf der Karte/im Buch ausführen.",
+                        "Ursprüngliche Frage ersetzt (bleibt ungestellt). Bitte neue Frage jetzt im Fragenbuch/auf der Karte ausführen.",
                     messageEn:
-                        "Original question replaced (remains unasked). Ask the new question now.",
+                        "Original question replaced (remains unasked). Ask the new question now in the Question Book.",
                 });
                 toast.info(
                     getTranslations().same === "Gleich"
@@ -1870,16 +1890,24 @@ class LiveRoomManager {
 
 export const liveRoom = new LiveRoomManager();
 
-export function upsertQuestionLocally(question: Question) {
-    const list = questions.get();
-    const idx = list.findIndex((q) => q.key === question.key);
-    if (idx >= 0) {
-        const next = [...list];
-        next[idx] = question;
-        questions.set(next);
-    } else {
-        questions.set([...list, question]);
+export function mergeRemoteQuestions(
+    local: Questions,
+    remote: Questions,
+): Questions {
+    const next = [...local];
+    for (const q of remote) {
+        const idx = next.findIndex((item) => item.key === q.key);
+        if (idx >= 0) {
+            next[idx] = q;
+        } else {
+            next.push(q);
+        }
     }
+    return next;
+}
+
+export function upsertQuestionLocally(question: Question) {
+    questions.set(mergeRemoteQuestions(questions.get(), [question]));
 }
 
 export async function broadcastGameSessionSync() {
@@ -2418,22 +2446,10 @@ export async function randomizeActiveQuestion(requestId: string) {
         pendingIncomingQuestions.get().filter((q) => q.requestId !== requestId),
     );
 
-    const deadlineAt = getResponseDeadlineMs(rolled.category, cur.gameSize);
     gameSession.set({
         ...cur,
-        activeQuestion: {
-            requestId,
-            catalogId: rolled.catalogId,
-            category: rolled.category,
-            titleDe: rolled.titleDe,
-            titleEn: rolled.titleEn,
-            askedBy: item?.askedBy || active?.askedBy || "Seeker",
-            askedAt: Date.now(),
-            deadlineAt,
-            askCount: 1,
-            isPhoto: rolled.category === "photo",
-            overdueForfeited: false,
-        },
+        activeQuestion: null,
+        sessionUpdatedAt: Date.now(),
     });
 
     await liveRoom.publish({

@@ -1761,23 +1761,25 @@ export const GameHud = () => {
                         </div>
                     )}
 
-                {/* Secondary Tools Popover (Dice/Rules, Pin Spot, Guide, Reset Map) */}
+                {/* Secondary Tools Popover (Dice/Rules for Hider, Pin Spot, Guide, Reset Map) */}
                 {toolsPopoverOpen && (
                     <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/95 px-2.5 py-1.5 text-xs text-white shadow-xl backdrop-blur">
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-7 gap-1 px-2 text-xs"
-                            onClick={() => {
-                                setToolsPopoverOpen(false);
-                                rulesDiceModalOpen.set(true);
-                            }}
-                        >
-                            <Dices className="h-3.5 w-3.5" />
-                            <span>
-                                {isDe ? "Regeln & Würfel" : "Rules & Dice"}
-                            </span>
-                        </Button>
+                        {$role === "hider" && (
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                className="h-7 gap-1 px-2 text-xs"
+                                onClick={() => {
+                                    setToolsPopoverOpen(false);
+                                    rulesDiceModalOpen.set(true);
+                                }}
+                            >
+                                <Dices className="h-3.5 w-3.5" />
+                                <span>
+                                    {isDe ? "Regeln & Würfel" : "Rules & Dice"}
+                                </span>
+                            </Button>
+                        )}
                         {$role === "hider" && (
                             <Button
                                 size="sm"

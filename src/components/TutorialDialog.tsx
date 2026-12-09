@@ -6,12 +6,19 @@ import {
     Shield,
     X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { onboardingDone, playerRole, showTutorial } from "@/lib/context";
+import {
+    myTeamId,
+    onboardingDone,
+    playerRole,
+    showTutorial,
+} from "@/lib/context";
+import { syncRoleFromTeamBinding } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
+import { roomState } from "@/lib/room";
 
 interface GuideStep {
     targetSelector: string;
@@ -27,93 +34,93 @@ const SEEKER_STEPS: GuideStep[] = [
         titleDe: "1. Wien / Österreich & Größe S / M / L",
         titleEn: "1. Region & Game Size (S / M / L)",
         bodyDe:
-            "Wähle zuerst Region und Spielgröße (meist M in Wien oder L für ganz Österreich). Alle Zeitlimits, Boni und erlaubte Fragen passen sich sofort an — unpassende Fragen werden komplett ausgeblendet.",
+            "Region (Wien/AT) und Spielgröße (S/M/L) werden beim Erstellen des Raums fixiert und hier angezeigt (🔒). Zeitlimits, Boni und sichtbare Fragen passen sich automatisch exakt an.",
         bodyEn:
-            "Pick Vienna or Austria and the game size (typically M for Vienna, L for Austria). Time limits, bonuses, and the question book filter automatically.",
+            "Region (Vienna/AT) and game size (S/M/L) are locked on room creation and shown here (🔒). Time limits, bonuses, and visible questions adapt automatically.",
     },
     {
         targetSelector: '[data-tutorial-id="live-room-btn"]',
-        titleDe: "2. Live-Raum verbinden",
-        titleEn: "2. Join or Create Live Room",
+        titleDe: "2. Live-Raum & Team-Lobby",
+        titleEn: "2. Live Room & Team Lobby",
         bodyDe:
-            "Tippe hier, um einen verschlüsselten Raum zu erstellen oder dem Code/QR-Link deiner Freunde als Sucher beizutreten. Dein Live-GPS kann für andere Sucher geteilt werden.",
+            "Code/QR scannen, Namen eingeben und in der Team-Lobby dein Team wählen — deine Rolle (Sucher/Verstecker) steuert sich automatisch. Bleibt bei Page-Reload aktiv; bei U-Bahn-Funkloch erscheint gelb „Offline... ↻“.",
         bodyEn:
-            "Tap here to create an encrypted Live Room or join via room code / QR link as Seeker. Optional seeker GPS sharing keeps your team synced.",
+            "Join via QR/code, pick your name & team in the Lobby — your role syncs automatically. Survives page reload and shows amber 'Offline... ↻' in subway tunnels.",
     },
     {
         targetSelector: '[data-tutorial-id="timer-teams-btn"]',
-        titleDe: "3. Teams & Versteck-Timer starten",
-        titleEn: "3. Teams & Start Hiding Timer",
+        titleDe: "3. Versteckzeit, Flüche & Gefunden!",
+        titleEn: "3. Hiding Timer, Curses & Caught!",
         bodyDe:
-            "Hier stellt ihr eure Teams (z. B. 3 Teams) ein und startet den Versteck-Countdown. Solange die Versteckzeit läuft, wartet ihr am Startpunkt und Fragen sind automatisch gesperrt.",
+            "Starte per 1-Tap die Versteckzeit (Countdown läuft für alle synchron!). Aktive Flüche mit Timer erscheinen live am Screen. Mit „Gefunden! (Rotieren)“ wird der Run gezählt und direkt zum nächsten Team gewechselt.",
         bodyEn:
-            "Configure your 3 teams and start the hiding countdown here. While hiding is active, Seekers wait at start and questions remain locked until 00:00.",
+            "Start the synced hiding countdown in 1 tap. Active curse timers appear live on screen. 'Caught! (Next Team)' logs score + bonus and automatically rotates roles.",
     },
     {
         targetSelector: '[data-tutorial-id="ask-question-btn"]',
-        titleDe: "4. Frage stellen (2-Schritt-Assistent)",
-        titleEn: "4. Ask Question (2-Step Wizard)",
+        titleDe: "4. Frage stellen & Thermometer",
+        titleEn: "4. Ask Questions & Thermometer",
         bodyDe:
-            "Sobald die Suche läuft: Erst Kategorie wählen (Matching, Measuring, Radar, Thermometer, Foto, Tentakel), dann exakte Frage antippen. Zweites Fragen desselben Typs kostet 2× Karten!",
+            "2-Schritt-Assistent (Kategorie → exakte Frage) mit GPS-/Karten-Check. Bei Thermometer misst ein Banner live deine Distanz + Button „Ziel = Mein GPS“. Nicht-Karten-Fragen beantwortet der Verstecker direkt mit JA/NEIN. 2× gleiche Frage = doppelte Karten!",
         bodyEn:
-            "Once seeking starts: Step 1 picks the category, Step 2 picks the exact question or radar distance. Re-asking the exact same question costs double!",
+            "2-step wizard with GPS/map indicator. Thermometer shows live distance + 1-tap 'End = My GPS'. Non-map questions get YES/NO answers. Re-asking costs 2×!",
     },
     {
         targetSelector: '[data-tutorial-id="map-layers-btn"]',
-        titleDe: "5. Wiener Öffi- & Bezirksebenen",
-        titleEn: "5. Vienna Transit & District Layers",
+        titleDe: "5. Öffi-Ebenen & Backup-Skizze",
+        titleEn: "5. Transit Layers & Sketch Tool",
         bodyDe:
-            "Über dieses Menü blendest du alle 23 Wiener Gemeindebezirke (1.–23.), U-Bahn-Linien (U1–U6), S-Bahn sowie Straßenbahn/Bim (inkl. Badner Bahn) jederzeit ein oder aus.",
+            "Schalte alle 23 Wiener Bezirke, U1–U6, S-Bahn und Bim (inkl. Badner Bahn) ein/aus — plus das einfache ✏️ Skizze-Tool (Linie oder Fläche), falls du selbst etwas einzeichnen willst.",
         bodyEn:
-            "Toggle all 23 Vienna districts (1–23), U-Bahn lines (U1–U6), S-Bahn, and Trams/Bim here anytime.",
+            "Toggle all 23 Vienna districts, U1–U6, S-Bahn, Trams (incl. Badner Bahn), plus the quick ✏️ Sketch tool (Line or Box) anytime.",
     },
 ];
 
 const HIDER_STEPS: GuideStep[] = [
     {
         targetSelector: '[data-tutorial-id="live-room-btn"]',
-        titleDe: "1. Live-Raum & voller Datenschutz",
-        titleEn: "1. Live Room & Zero-Trust Privacy",
+        titleDe: "1. Team-Lobby & 100 % Datenschutz",
+        titleEn: "1. Team Lobby & 100% Privacy",
         bodyDe:
-            "Verbinde dich im Live-Raum als Verstecker. Deine exakte Position, deine Anchor-Station und deine Kartenhand bleiben zu 100 % geheim auf deinem eigenen Handy.",
+            "Tritt über die QR Team-Lobby deinem Team bei — deine Rolle wechselt automatisch auf Verstecker. Deine GPS-Position, Anchor-Station und Kartenhand bleiben zu 100 % geheim auf deinem Handy!",
         bodyEn:
-            "Join the encrypted Live Room as Hider. Your exact GPS spot, Anchor Station, and deck hand never leave your device.",
+            "Join your team in the QR Lobby — your role switches to Hider automatically. GPS spot, Anchor Station, and cards never leave your device!",
     },
     {
         targetSelector: '[data-tutorial-id="hider-station-btn"]',
-        titleDe: "2. Anchor-Station wählen (Wien U-Bahn / ÖBB)",
-        titleEn: "2. Pick Anchor Station (U-Bahn / ÖBB)",
+        titleDe: "2. 2-Schritt-Checkliste: Anchor-Station",
+        titleEn: "2. 2-Step Checklist: Anchor Station",
         bodyDe:
-            "Wähle während der Versteckzeit deine offizielle Ziel-Station (U-Bahn, S-Bahn oder ÖBB). Darum erscheint dein grüner 500 m / 1 km Kreis — du wirst gewarnt, falls du die Zone verlässt.",
+            "Wähle während der Versteckzeit deine Ziel-Station (U-Bahn, S-Bahn oder ÖBB) über den Picker oder die Checkliste („1. Station wählen“). Dein grüner Hiding-Kreis erscheint und warnt dich bei Verlassen!",
         bodyEn:
-            "Pick your anchor transit station during the hiding period. Your green 500 m / 1 km zone circle centers there and warns you if you step outside.",
+            "Pick your target U-Bahn/S-Bahn/ÖBB station during hiding via the station button or checklist. Your green hiding circle alerts you if you step outside.",
     },
     {
         targetSelector: '[data-tutorial-id="hider-lock-btn"]',
-        titleDe: "3. Standort sperren (GPS oder Karten-Pin)",
-        titleEn: "3. Lock Your Location (GPS or Map Pin)",
+        titleDe: "3. GPS sperren & Timer-Antworten",
+        titleEn: "3. Lock GPS & Delayed Answers",
         bodyDe:
-            "Sobald du in deiner Versteck-Zone bist, sperre deinen Standort per GPS (oder Karten-Pin). Die App berechnet ab jetzt Wahr/Falsch-Antworten auf Sucher-Fragen automatisch vor!",
+            "Im Versteck „GPS sperren“ (oder „Pin auf Karte“ im ⋯ Menü) drücken. Eingehende Fragen im Posteingang werden privat vorgeprüft — antworte sofort oder mit „⏱ Bei Timer-Ende“ genau zum Ablauf!",
         bodyEn:
-            "Lock your spot via GPS (or tap Map Pin). Incoming seeker questions will now auto-evaluate True/False privately for you to confirm.",
+            "Lock your spot via GPS (or 'Pin on Map' in ⋯). Incoming questions auto-evaluate privately — reply immediately or queue 'At Timer End'!",
     },
     {
         targetSelector: '[data-tutorial-id="hider-deck-btn"]',
-        titleDe: "4. 100-Karten-Deck oder Echte Karten",
-        titleEn: "4. Digital 100-Card Deck or Physical Cards",
+        titleDe: "4. 🎴 Ziehen! Deck & Echte Karten",
+        titleEn: "4. 🎴 Draw! Deck & Physical Cards",
         bodyDe:
-            "Nach jeder beantworteten Frage ziehst du hier (oder physisch mit echten Karten). Sammle Zeitboni bis 6 Handkarten oder spiele Powerups (Veto, Randomize, Move) und 24 Flüche.",
+            "Nach jeder Antwort blinkt hier „🎴 Ziehen!“ — oder spiele mit echten Karten. Sammle Zeitboni bis 6 Karten oder nutze Veto, Randomize, Move und 24 Flüche (starten bei Suchern direkt den Fluch-Timer!).",
         bodyEn:
-            "Draw rewards after each answer here (or toggle Physical Cards Mode). Keep Time Bonuses or play Veto, Randomize, Move, and Curses.",
+            "After answering, '🎴 Draw!' pulses here (or toggle Physical Cards). Keep Time Bonuses or play Veto, Randomize, Move, and Curses (auto-starts seeker timers!).",
     },
     {
         targetSelector: '[data-tutorial-id="timer-teams-btn"]',
-        titleDe: "5. Timer, Fluch-Alarme & Gefunden",
-        titleEn: "5. Timers, Alerts & Capture",
+        titleDe: "5. Endgame & Gefunden! (Auto-Rotation)",
+        titleEn: "5. Endgame & Caught! (Auto-Rotate)",
         bodyDe:
-            "Wenn die Sucher deine Zone ohne Öffi betreten → Endgame. Wirst du innerhalb 2 m entdeckt → auf Gefunden! tippen und per 'Nächstes Team' rotieren.",
+            "Betreten Sucher deine Zone zu Fuß → Endgame drücken. Gefunden (≤ 2 m)? „Gefunden! (Rotieren)“ zählt Laufzeit + Bonus und übergibt Karte, Deck und Rollen automatisch ans nächste Team!",
         bodyEn:
-            "Trigger Endgame when Seekers enter your zone off-transit. When caught within 2 m, tap Caught! and rotate to the next Hider team.",
+            "Tap Endgame when Seekers enter your zone off-transit. Caught (≤ 2 m)? 'Caught! (Next Team)' logs run + bonus and auto-rotates roles, map & deck!",
     },
 ];
 
@@ -133,6 +140,7 @@ export const TutorialDialog = () => {
     const [guideRole, setGuideRole] = useState<"seeker" | "hider" | null>(null);
     const [stepIdx, setStepIdx] = useState(0);
     const [highlightRect, setHighlightRect] = useState<RectBox | null>(null);
+    const prevRoleRef = useRef<"seeker" | "hider" | "solo" | null>(null);
 
     // Show interactive chooser automatically on first visit
     useEffect(() => {
@@ -141,9 +149,10 @@ export const TutorialDialog = () => {
         }
     }, [$onboardingDone]);
 
-    // Reset to role chooser whenever reopened
+    // Reset to role chooser whenever reopened and remember previous role
     useEffect(() => {
         if (open) {
+            prevRoleRef.current = playerRole.get();
             setGuideRole(null);
             setStepIdx(0);
             setHighlightRect(null);
@@ -188,6 +197,11 @@ export const TutorialDialog = () => {
     if (!open) return null;
 
     const finishTutorial = () => {
+        if (myTeamId.get()) {
+            syncRoleFromTeamBinding();
+        } else if (roomState.get().connected && prevRoleRef.current) {
+            playerRole.set(prevRoleRef.current);
+        }
         onboardingDone.set(true);
         showTutorial.set(false);
     };
@@ -260,8 +274,8 @@ export const TutorialDialog = () => {
                             </div>
                             <p className="text-xs text-slate-300">
                                 {isDe
-                                    ? "Live-Raum, Versteck-Timer, 2-Schritt-Fragen & Wiener Öffi-Ebenen."
-                                    : "Live room, hiding lockout, 2-step question book & Vienna transit layers."}
+                                    ? "Team-Lobby, Versteck-Timer, 2-Schritt-Fragen, Thermometer & Öffi-Ebenen."
+                                    : "Team lobby, hiding countdown, 2-step wizard, thermometer & transit layers."}
                             </p>
                         </button>
 
@@ -276,8 +290,8 @@ export const TutorialDialog = () => {
                             </div>
                             <p className="text-xs text-slate-300">
                                 {isDe
-                                    ? "Anchor-Station, 500 m Zone, GPS sperren, 100-Karten-Deck & Alarme."
-                                    : "Anchor Station, 500 m zone, lock GPS, 100-card deck & alerts."}
+                                    ? "2-Schritt-Versteck, Timer-Antworten, 🎴 Ziehen! Deck & Auto-Rotation."
+                                    : "2-step hiding check, delayed answers, 🎴 Draw! deck & auto-rotate."}
                             </p>
                         </button>
                     </div>
@@ -285,8 +299,8 @@ export const TutorialDialog = () => {
                     <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-xs">
                         <span className="text-slate-400">
                             {isDe
-                                ? "Du kannst den Guide jederzeit über „Guide“ unten neu starten."
-                                : "Replay anytime via the Guide button at the bottom."}
+                                ? "Du kannst den Guide jederzeit über „⋯“ unten oder „⚙️“ oben rechts neu starten."
+                                : "Replay anytime via the '⋯' bottom menu or '⚙️' top-right."}
                         </span>
                         <Button
                             size="sm"
