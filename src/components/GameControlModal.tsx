@@ -16,6 +16,7 @@ import {
     Volume2,
     VolumeX,
 } from "lucide-react";
+import { useState } from "react";
 import { toast } from "react-toastify";
 
 import { Badge } from "@/components/ui/badge";
@@ -48,7 +49,12 @@ import {
     resetMapDialogOpen,
     resetMapState,
 } from "@/lib/context";
-import { cardMode, resetDeckForNewRound } from "@/lib/deck";
+import {
+    calculateHandTimeBonusMinutes,
+    cardMode,
+    hiderDeckState,
+    resetDeckForNewRound,
+} from "@/lib/deck";
 import {
     addTeam,
     advanceToNextHiderTeam,
@@ -90,13 +96,22 @@ export const GameControlModal = () => {
     const $myTeamId = useStore(myTeamId);
     const $soundOn = useStore(alertSoundEnabled);
     const $room = useStore(roomState);
+    const $deckState = useStore(hiderDeckState);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang } = useI18n();
     const isDe = lang === "de";
+    const [confirmAction, setConfirmAction] = useState<
+        null | "caught" | "restart_hiding"
+    >(null);
 
     const cfg = GAME_SIZE_CONFIG[$session.gameSize];
     const runMs = getCurrentRunMs($session, now);
+    const previewBonusMin =
+        $cardMode === "digital"
+            ? calculateHandTimeBonusMinutes($deckState.hand, $session.gameSize)
+            : $session.manualBonusMinutes;
+    const previewTotalMs = runMs + previewBonusMin * 60_000;
     const activeCurses = $session.activeCurses.filter((c) => !c.cleared);
     const currentHiderTeam = getCurrentHiderTeam($session);
     const bestByTeam = getBestRunsByTeam($session);
@@ -714,7 +729,16 @@ export const GameControlModal = () => {
                             <Button
                                 size="sm"
                                 variant="secondary"
-                                onClick={() => void handleStartHiding()}
+                                onClick={() => {
+                                    if (
+                                        $session.phase === "seeking" ||
+                                        $session.phase === "endgame"
+                                    ) {
+                                        setConfirmAction("restart_hiding");
+                                    } else {
+                                        void handleStartHiding();
+                                    }
+                                }}
                             >
                                 <Play className="h-3.5 w-3.5 mr-1" />
                                 {isDe
@@ -831,7 +855,7 @@ export const GameControlModal = () => {
                             <Button
                                 size="sm"
                                 variant="destructive"
-                                onClick={() => void handleCaught()}
+                                onClick={() => setConfirmAction("caught")}
                             >
                                 <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
                                 {isDe
@@ -847,6 +871,122 @@ export const GameControlModal = () => {
                                 {isDe ? "Überspringen" : "Skip Team"}
                             </Button>
                         </div>
+
+                        {confirmAction === "caught" && (
+                            <div className="rounded-lg border-2 border-rose-500/80 bg-rose-950/40 p-2.5 space-y-2">
+                                <div className="font-semibold text-rose-200">
+                                    {isDe
+                                        ? `Wirklich „${currentHiderTeam?.name || "Team 1"}“ gefunden?`
+                                        : `Confirm “${currentHiderTeam?.name || "Team 1"}” caught?`}
+                                </div>
+                                <div className="text-[11px] text-rose-100/90 space-y-1">
+                                    <div>
+                                        {isDe ? "Laufzeit:" : "Run:"}{" "}
+                                        <b>{formatDurationMs(runMs)}</b> +{" "}
+                                        <b>{previewBonusMin} min</b>{" "}
+                                        {isDe ? "Bonus" : "bonus"} ={" "}
+                                        <b className="text-emerald-300">
+                                            {formatDurationMs(previewTotalMs)}
+                                        </b>
+                                    </div>
+                                    {$cardMode === "physical" && (
+                                        <div className="flex items-center gap-2">
+                                            <span>
+                                                {isDe
+                                                    ? "Echte-Karten Bonus (Min.):"
+                                                    : "Physical Bonus (min):"}
+                                            </span>
+                                            <Input
+                                                type="number"
+                                                min={0}
+                                                className="h-6 w-20 text-xs"
+                                                value={
+                                                    $session.manualBonusMinutes
+                                                }
+                                                onChange={(e) =>
+                                                    gameSession.set({
+                                                        ...$session,
+                                                        manualBonusMinutes:
+                                                            Math.max(
+                                                                0,
+                                                                parseInt(
+                                                                    e.target
+                                                                        .value,
+                                                                    10,
+                                                                ) || 0,
+                                                            ),
+                                                    })
+                                                }
+                                            />
+                                        </div>
+                                    )}
+                                    <p className="text-muted-foreground">
+                                        {isDe
+                                            ? "Karte, Verlauf & Deck werden geleert und die Rollen automatisch ans nächste Team übergeben."
+                                            : "Map, log & deck reset and roles automatically rotate to the next team."}
+                                    </p>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <Button
+                                        size="sm"
+                                        variant="destructive"
+                                        className="h-7 text-xs"
+                                        onClick={() => {
+                                            setConfirmAction(null);
+                                            void handleCaught();
+                                        }}
+                                    >
+                                        ✓{" "}
+                                        {isDe
+                                            ? "Bestätigen & Rotieren"
+                                            : "Confirm & Rotate"}
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 text-xs"
+                                        onClick={() => setConfirmAction(null)}
+                                    >
+                                        {isDe ? "Abbrechen" : "Cancel"}
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
+
+                        {confirmAction === "restart_hiding" && (
+                            <div className="rounded-lg border border-amber-500/80 bg-amber-950/40 p-2.5 space-y-2">
+                                <div className="font-semibold text-amber-200">
+                                    {isDe
+                                        ? "Laufende Suche neu starten?"
+                                        : "Restart running round?"}
+                                </div>
+                                <p className="text-[11px] text-amber-100/80">
+                                    {isDe
+                                        ? "Setzt die aktuelle Uhr und Fragen dieser Runde auf 0 zurück und startet die Versteckzeit."
+                                        : "Resets current round timer & log to 0 and starts a fresh hiding period."}
+                                </p>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <Button
+                                        size="sm"
+                                        className="h-7 text-xs bg-amber-600 hover:bg-amber-700"
+                                        onClick={() => {
+                                            setConfirmAction(null);
+                                            void handleStartHiding();
+                                        }}
+                                    >
+                                        ✓ {isDe ? "Neu starten" : "Restart"}
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 text-xs"
+                                        onClick={() => setConfirmAction(null)}
+                                    >
+                                        {isDe ? "Abbrechen" : "Cancel"}
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Active Curses */}

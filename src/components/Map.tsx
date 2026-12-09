@@ -47,6 +47,7 @@ import {
     polyGeoJSON,
     questionFinishedMapData,
     questions,
+    quickThermoSpec,
     quickThermoStart,
     showDistrictOverlay,
     showSBahnOverlay,
@@ -1021,7 +1022,9 @@ export const Map = ({ className }: { className?: string }) => {
 
             const thermoStart = quickThermoStart.get();
             if (thermoStart) {
+                const specMeta = quickThermoSpec.get();
                 quickThermoStart.set(null);
+                quickThermoSpec.set(null);
                 const payload = {
                     id: "thermometer" as const,
                     data: {
@@ -1033,7 +1036,17 @@ export const Map = ({ className }: { className?: string }) => {
                     },
                 };
                 if (roomState.get().connected && playerRole.get() === "seeker") {
-                    void askQuestionInRoom(payload);
+                    void askQuestionInRoom(
+                        payload,
+                        specMeta
+                            ? {
+                                  catalogId: specMeta.catalogId,
+                                  category: "thermometer",
+                                  titleDe: specMeta.titleDe,
+                                  titleEn: specMeta.titleEn,
+                              }
+                            : undefined,
+                    );
                 } else {
                     addQuestion(payload);
                 }

@@ -15,10 +15,13 @@ import {
     Layers,
     Lock,
     MapPin,
+    MoreHorizontal,
     Pencil,
+    Play,
     Radio,
     Search,
     Send,
+    Settings,
     ShieldAlert,
     Shuffle,
     ShieldBan,
@@ -48,6 +51,7 @@ import {
     activeGameAlert,
     alertSoundEnabled,
     dismissGameAlert,
+    triggerGameAlert,
 } from "@/lib/alerts";
 import {
     AUSTRIA_PRESETS,
@@ -60,6 +64,7 @@ import {
 import { SidebarContext } from "@/components/ui/sidebar-l";
 import {
     activeSketchPoints,
+    addQuestion,
     applyRegionPreset,
     followMe,
     gameControlModalOpen,
@@ -73,10 +78,12 @@ import {
     liveRoomModalOpen,
     manualSketches,
     myGpsLocation,
+    optionsDrawerOpen,
     pendingIncomingQuestions,
     pickingHiderSpot,
     playerRole,
     questions,
+    quickThermoSpec,
     quickThermoStart,
     resetMapDialogOpen,
     resetMapState,
@@ -100,13 +107,16 @@ import {
     gameSession,
     getCurrentHiderTeam,
     getCurrentRunMs,
+    recordLocalQuestionAsked,
     resetEntireGameSession,
     setGameSizeRule,
+    startHidingPeriod,
     useGameTimers,
 } from "@/lib/game-session";
 import { useI18n } from "@/lib/i18n";
 import {
     answerPhotoQuestion,
+    askQuestionInRoom,
     broadcastCurseCleared,
     broadcastGameSessionSync,
     cancelScheduledHiderAnswer,
@@ -182,6 +192,7 @@ export const GameHud = () => {
     const $manualSketches = useStore(manualSketches);
     const $activeSketchPoints = useStore(activeSketchPoints);
     const $sketchMode = useStore(sketchToolMode);
+    const $thermoSpec = useStore(quickThermoSpec);
     const map = useStore(leafletMapContext);
     const now = useGameTimers();
     const { lang, toggleLang, t, fmt } = useI18n();
@@ -200,6 +211,7 @@ export const GameHud = () => {
     ).length;
 
     const [layersPopoverOpen, setLayersPopoverOpen] = useState(false);
+    const [toolsPopoverOpen, setToolsPopoverOpen] = useState(false);
     const [stationPickerOpen, setStationPickerOpen] = useState(false);
     const [stationQuery, setStationQuery] = useState("");
     const [stationResults, setStationResults] = useState<HiderAnchorStation[]>(
@@ -450,7 +462,7 @@ export const GameHud = () => {
     return (
         <div className="pointer-events-none fixed inset-0 z-[1025] flex flex-col justify-between p-2 sm:p-3">
             {/* Single Clean Top Game Bar */}
-            <div className="flex flex-col items-center gap-1.5 px-10 pt-1">
+            <div className="flex flex-col items-center gap-1.5 px-2 pt-1">
                 <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-white shadow-lg backdrop-blur">
                     <div
                         data-tutorial-id="region-size-bar"
@@ -574,21 +586,36 @@ export const GameHud = () => {
                         data-tutorial-id="live-room-btn"
                         onClick={() => liveRoomModalOpen.set(true)}
                         className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium transition ${
-                            $room.connected
-                                ? "bg-emerald-600 text-white"
-                                : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                            $room.status === "reconnecting"
+                                ? "bg-amber-600 text-white animate-pulse"
+                                : $room.connected
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-slate-800 text-slate-200 hover:bg-slate-700"
                         }`}
+                        title={
+                            $room.status === "reconnecting"
+                                ? isDe
+                                    ? "Verbindung unterbrochen — verbindet neu..."
+                                    : "Offline — reconnecting..."
+                                : undefined
+                        }
                     >
                         <Radio className="h-3.5 w-3.5" />
                         <span className="hidden sm:inline">
-                            {$room.connected ? $room.roomCode : t.liveRoom}
+                            {$room.status === "reconnecting"
+                                ? "Offline..."
+                                : $room.connected
+                                  ? $room.roomCode
+                                  : t.liveRoom}
                         </span>
-                        <span className="opacity-80">
-                            {$role === "hider"
-                                ? t.roleHider
-                                : $role === "seeker"
-                                  ? t.roleSeeker
-                                  : "Solo"}
+                        <span className="opacity-85">
+                            {$room.status === "reconnecting"
+                                ? "↻"
+                                : $role === "hider"
+                                  ? t.roleHider
+                                  : $role === "seeker"
+                                    ? t.roleSeeker
+                                    : "Solo"}
                         </span>
                     </button>
 
@@ -634,6 +661,20 @@ export const GameHud = () => {
                         className="rounded-full bg-slate-800 px-2 py-0.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                     >
                         {lang.toUpperCase()}
+                    </button>
+
+                    <button
+                        type="button"
+                        data-tutorial-id="option-questions-button"
+                        onClick={() => optionsDrawerOpen.set(true)}
+                        className="rounded-full bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 hover:text-white"
+                        title={
+                            isDe
+                                ? "Optionen, Handbuch & Regelbuch"
+                                : "Options, Manual & Rulebook"
+                        }
+                    >
+                        <Settings className="h-3.5 w-3.5" />
                     </button>
                 </div>
 
@@ -836,6 +877,43 @@ export const GameHud = () => {
                         </button>
                     </div>
                 )}
+
+                {/* 1-Tap Setup Start Pill while connected in Setup phase */}
+                {$room.connected &&
+                    $session.phase === "setup" &&
+                    $sketchMode === "off" && (
+                        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-full border border-emerald-500/70 bg-slate-900/95 px-3 py-1 text-xs text-white shadow-lg backdrop-blur">
+                            <span>
+                                {isDe ? "Verstecker:" : "Hider:"}{" "}
+                                <b className="text-emerald-400">
+                                    {currentHiderTeam?.name || "Team 1"}
+                                </b>
+                            </span>
+                            <Button
+                                size="sm"
+                                className="h-6 gap-1 rounded-full bg-emerald-600 px-2.5 text-[11px] font-semibold hover:bg-emerald-700"
+                                onClick={async () => {
+                                    resetDeckForNewRound();
+                                    startHidingPeriod();
+                                    await broadcastGameSessionSync();
+                                    const teamLabel =
+                                        currentHiderTeam?.name || "Hider";
+                                    triggerGameAlert({
+                                        kind: "phase",
+                                        titleDe: `Versteckzeit gestartet (${teamLabel})`,
+                                        titleEn: `Hiding Period Started (${teamLabel})`,
+                                        messageDe: `${sizeCfg.hidingPeriodMin} Min. Countdown — Sucher warten bis Ablauf!`,
+                                        messageEn: `${sizeCfg.hidingPeriodMin} min countdown — Seekers wait until timer ends!`,
+                                    });
+                                }}
+                            >
+                                <Play className="h-3 w-3" />
+                                {isDe
+                                    ? `Versteckzeit starten (${sizeCfg.hidingPeriodMin}m)`
+                                    : `Start Hiding (${sizeCfg.hidingPeriodMin}m)`}
+                            </Button>
+                        </div>
+                    )}
 
                 {/* Hiding Period / Move Phase Persistent Countdown Banner */}
                 {$session.phase === "hiding_period" &&
@@ -1410,15 +1488,88 @@ export const GameHud = () => {
                     </div>
                 )}
 
-                {/* Thermometer 2-step Bar */}
+                {/* Thermometer 2-step Bar (Live traveled distance + 1-tap GPS Endpoint) */}
                 {$thermoStart && $role !== "hider" && (
-                    <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-orange-500/70 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg">
-                        <span>{t.thermoPickEnd}</span>
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-orange-500/70 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg backdrop-blur">
+                        <span>
+                            {(() => {
+                                if (!$gps) return t.thermoPickEnd;
+                                const traveledKm = turf.distance(
+                                    turf.point([
+                                        $thermoStart.lng,
+                                        $thermoStart.lat,
+                                    ]),
+                                    turf.point([
+                                        $gps.longitude,
+                                        $gps.latitude,
+                                    ]),
+                                    { units: "kilometers" },
+                                );
+                                return isDe
+                                    ? `🌡️ ${traveledKm.toFixed(2)} km${$thermoSpec ? ` / ${$thermoSpec.distanceKm} km` : ""} gereist`
+                                    : `🌡️ ${traveledKm.toFixed(2)} km${$thermoSpec ? ` / ${$thermoSpec.distanceKm} km` : ""} traveled`;
+                            })()}
+                        </span>
+                        {$gps && (
+                            <Button
+                                size="sm"
+                                className="h-6 bg-orange-600 hover:bg-orange-700 px-2 text-[11px] gap-1"
+                                onClick={async () => {
+                                    const start = quickThermoStart.get();
+                                    const spec = quickThermoSpec.get();
+                                    if (!start) return;
+                                    quickThermoStart.set(null);
+                                    quickThermoSpec.set(null);
+                                    const payload = {
+                                        id: "thermometer" as const,
+                                        data: {
+                                            latA: start.lat,
+                                            lngA: start.lng,
+                                            latB: $gps.latitude,
+                                            lngB: $gps.longitude,
+                                            warmer: true,
+                                        },
+                                    };
+                                    if (
+                                        $room.connected &&
+                                        $role === "seeker"
+                                    ) {
+                                        await askQuestionInRoom(
+                                            payload,
+                                            spec
+                                                ? {
+                                                      catalogId: spec.catalogId,
+                                                      category: "thermometer",
+                                                      titleDe: spec.titleDe,
+                                                      titleEn: spec.titleEn,
+                                                  }
+                                                : undefined,
+                                        );
+                                    } else {
+                                        addQuestion(payload);
+                                        if (spec) {
+                                            recordLocalQuestionAsked({
+                                                catalogId: spec.catalogId,
+                                                category: "thermometer",
+                                                titleDe: spec.titleDe,
+                                                titleEn: spec.titleEn,
+                                            });
+                                        }
+                                    }
+                                }}
+                            >
+                                <MapPin className="h-3 w-3" />
+                                {isDe ? "Ziel = Mein GPS" : "End = My GPS"}
+                            </Button>
+                        )}
                         <Button
                             size="sm"
                             variant="ghost"
                             className="h-6 px-1.5"
-                            onClick={() => quickThermoStart.set(null)}
+                            onClick={() => {
+                                quickThermoStart.set(null);
+                                quickThermoSpec.set(null);
+                            }}
                         >
                             <X className="h-3.5 w-3.5" />
                         </Button>
@@ -1556,23 +1707,150 @@ export const GameHud = () => {
                     </div>
                 )}
 
-                {/* Clean Bottom Bar */}
+                {/* Hider 2-Step Readiness Strip during setup / hiding_period */}
+                {$role === "hider" &&
+                    ($session.phase === "hiding_period" ||
+                        ($room.connected && $session.phase === "setup")) &&
+                    !hiderOutsideZone && (
+                        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-[11px] text-slate-200 shadow-lg backdrop-blur">
+                            {$anchorStation && $hider !== false ? (
+                                <span className="font-semibold text-emerald-400 px-1">
+                                    ✓{" "}
+                                    {isDe
+                                        ? `Versteck bereit (${hiderDistanceFromAnchorMeters ?? 0} m / ${sizeCfg.hidingZoneRadiusMeters} m)`
+                                        : `Spot Ready (${hiderDistanceFromAnchorMeters ?? 0} m / ${sizeCfg.hidingZoneRadiusMeters} m)`}
+                                </span>
+                            ) : (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setStationPickerOpen(true)
+                                        }
+                                        className={`rounded-full px-2 py-0.5 font-medium transition ${
+                                            $anchorStation
+                                                ? "bg-emerald-900/70 text-emerald-300"
+                                                : "bg-amber-600/80 text-white"
+                                        }`}
+                                    >
+                                        {$anchorStation
+                                            ? `✓ ${$anchorStation.name}`
+                                            : isDe
+                                              ? "1. Station wählen"
+                                              : "1. Pick Station"}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleLockHiderGps}
+                                        className={`rounded-full px-2 py-0.5 font-medium transition ${
+                                            $hider !== false
+                                                ? "bg-emerald-900/70 text-emerald-300"
+                                                : "bg-blue-600/80 text-white"
+                                        }`}
+                                    >
+                                        {$hider !== false
+                                            ? isDe
+                                                ? "✓ GPS gesperrt"
+                                                : "✓ Spot Locked"
+                                            : isDe
+                                              ? "2. GPS sperren"
+                                              : "2. Lock GPS"}
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    )}
+
+                {/* Secondary Tools Popover (Dice/Rules, Pin Spot, Guide, Reset Map) */}
+                {toolsPopoverOpen && (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/95 px-2.5 py-1.5 text-xs text-white shadow-xl backdrop-blur">
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => {
+                                setToolsPopoverOpen(false);
+                                rulesDiceModalOpen.set(true);
+                            }}
+                        >
+                            <Dices className="h-3.5 w-3.5" />
+                            <span>
+                                {isDe ? "Regeln & Würfel" : "Rules & Dice"}
+                            </span>
+                        </Button>
+                        {$role === "hider" && (
+                            <Button
+                                size="sm"
+                                variant={$pickingHider ? "default" : "secondary"}
+                                className="h-7 gap-1 px-2 text-xs"
+                                onClick={() => {
+                                    const next = !$pickingHider;
+                                    pickingHiderSpot.set(next);
+                                    setToolsPopoverOpen(false);
+                                    if (next) toast.info(t.pickHiderHint);
+                                }}
+                            >
+                                <MapPin className="h-3.5 w-3.5" />
+                                <span>
+                                    {isDe ? "Pin auf Karte" : "Pin on Map"}
+                                </span>
+                            </Button>
+                        )}
+                        <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => {
+                                setToolsPopoverOpen(false);
+                                showTutorial.set(true);
+                            }}
+                        >
+                            <Compass className="h-3.5 w-3.5" />
+                            <span>Guide</span>
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="destructive"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => {
+                                setToolsPopoverOpen(false);
+                                resetMapDialogOpen.set(true);
+                            }}
+                        >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>{isDe ? "Reset" : "Reset"}</span>
+                        </Button>
+                        <button
+                            type="button"
+                            onClick={() => setToolsPopoverOpen(false)}
+                            className="rounded-full p-0.5 text-slate-400 hover:text-white"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                )}
+
+                {/* Clean Single-Row Bottom Bar */}
                 {$role === "hider" ? (
-                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
+                    <div className="pointer-events-auto flex items-center justify-center gap-1 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2 py-1.5 text-white shadow-xl backdrop-blur">
                         <Button
                             size="sm"
                             data-tutorial-id="hider-deck-btn"
-                            className="relative h-8 gap-1 bg-emerald-600 px-2.5 text-xs font-semibold hover:bg-emerald-700"
+                            className={`relative h-8 gap-1 px-2.5 text-xs font-semibold ${
+                                hasPendingDraws
+                                    ? "bg-amber-500 text-slate-950 hover:bg-amber-400 animate-pulse font-bold"
+                                    : "bg-emerald-600 text-white hover:bg-emerald-700"
+                            }`}
                             onClick={() => hiderDeckModalOpen.set(true)}
                         >
                             <Layers className="h-3.5 w-3.5" />
                             <span>
-                                Deck ({$deckState.hand.length}/
-                                {$deckState.maxHandSize})
+                                {hasPendingDraws
+                                    ? isDe
+                                        ? "🎴 Ziehen!"
+                                        : "🎴 Draw!"
+                                    : `Deck (${$deckState.hand.length}/${$deckState.maxHandSize})`}
                             </span>
-                            {hasPendingDraws && (
-                                <span className="ml-0.5 h-2 w-2 rounded-full bg-amber-300 animate-pulse" />
-                            )}
                         </Button>
                         <Button
                             size="sm"
@@ -1624,7 +1902,7 @@ export const GameHud = () => {
                             }
                         >
                             <TrainFront className="h-3.5 w-3.5" />
-                            <span className="max-w-[110px] truncate">
+                            <span className="max-w-[78px] sm:max-w-[110px] truncate">
                                 {$anchorStation ? $anchorStation.name : "Station"}
                             </span>
                         </Button>
@@ -1632,7 +1910,7 @@ export const GameHud = () => {
                             size="sm"
                             data-tutorial-id="hider-lock-btn"
                             variant={$hider !== false ? "secondary" : "default"}
-                            className="h-8 gap-1 px-2.5 text-xs"
+                            className="h-8 gap-1 px-2 text-xs"
                             onClick={handleLockHiderGps}
                             title={
                                 $hider !== false
@@ -1647,59 +1925,30 @@ export const GameHud = () => {
                             ) : (
                                 <Unlock className="h-3.5 w-3.5 text-amber-400" />
                             )}
-                            <span>
+                            <span className="max-w-[72px] sm:max-w-none truncate">
                                 {$hider !== false
                                     ? hiderDistrictBadge || "Locked"
-                                    : t.lockSpotGps}
+                                    : "GPS"}
                             </span>
                         </Button>
                         <Button
                             size="sm"
-                            variant={$pickingHider ? "default" : "secondary"}
-                            className="h-8 gap-1 px-2 text-xs"
-                            onClick={() => {
-                                const next = !$pickingHider;
-                                pickingHiderSpot.set(next);
-                                if (next) toast.info(t.pickHiderHint);
-                            }}
-                            title={t.lockSpotMap}
-                        >
-                            <MapPin className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-8 gap-1 px-2 text-xs"
-                            onClick={() => rulesDiceModalOpen.set(true)}
-                            title={isDe ? "Regeln & Würfel" : "Rules & Dice"}
-                        >
-                            <Dices className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-8 gap-1 px-2 text-xs"
-                            onClick={() => showTutorial.set(true)}
-                            title="Guide"
-                        >
-                            <Compass className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-8 px-2 text-xs text-rose-300 hover:bg-rose-900/70 hover:text-white"
-                            onClick={() => resetMapDialogOpen.set(true)}
+                            variant={toolsPopoverOpen ? "default" : "secondary"}
+                            className="h-8 px-2 text-xs"
+                            onClick={() =>
+                                setToolsPopoverOpen(!toolsPopoverOpen)
+                            }
                             title={
                                 isDe
-                                    ? "Karte zurücksetzen"
-                                    : "Reset Map"
+                                    ? "Regeln, Würfel, Pin & Reset"
+                                    : "Rules, Dice, Pin & Reset"
                             }
                         >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <MoreHorizontal className="h-4 w-4" />
                         </Button>
                     </div>
                 ) : (
-                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
+                    <div className="pointer-events-auto flex items-center justify-center gap-1.5 rounded-2xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1.5 text-white shadow-xl backdrop-blur">
                         {gpsDistrictBadge && (
                             <Badge
                                 variant="secondary"
@@ -1726,7 +1975,7 @@ export const GameHud = () => {
                             <Button
                                 size="sm"
                                 variant="secondary"
-                                className="h-8 gap-1 px-2.5 text-xs font-medium"
+                                className="h-8 gap-1 px-2 text-xs font-medium"
                                 onClick={() =>
                                     SidebarContext.get().toggleSidebar()
                                 }
@@ -1743,8 +1992,9 @@ export const GameHud = () => {
                         <Button
                             size="sm"
                             variant="secondary"
-                            className="h-8 gap-1 px-2.5 text-xs font-medium"
+                            className="h-8 gap-1 px-2 text-xs font-medium"
                             onClick={() => rulesDiceModalOpen.set(true)}
+                            title={isDe ? "Regeln & Würfel" : "Rules & Dice"}
                         >
                             <Dices className="h-3.5 w-3.5" />
                             <span className="hidden sm:inline">
@@ -1753,26 +2003,16 @@ export const GameHud = () => {
                         </Button>
                         <Button
                             size="sm"
-                            variant="secondary"
-                            className="h-8 gap-1 px-2.5 text-xs font-medium"
-                            onClick={() => showTutorial.set(true)}
-                            title="Guide"
-                        >
-                            <Compass className="h-3.5 w-3.5" />
-                            <span className="hidden sm:inline">Guide</span>
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="secondary"
-                            className="h-8 gap-1 px-2 text-xs text-rose-300 hover:bg-rose-900/70 hover:text-white"
-                            onClick={() => resetMapDialogOpen.set(true)}
+                            variant={toolsPopoverOpen ? "default" : "secondary"}
+                            className="h-8 px-2 text-xs"
+                            onClick={() =>
+                                setToolsPopoverOpen(!toolsPopoverOpen)
+                            }
                             title={
-                                isDe
-                                    ? "Karte zurücksetzen"
-                                    : "Reset Map"
+                                isDe ? "Guide & Reset" : "Guide & Reset Map"
                             }
                         >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <MoreHorizontal className="h-4 w-4" />
                         </Button>
                     </div>
                 )}

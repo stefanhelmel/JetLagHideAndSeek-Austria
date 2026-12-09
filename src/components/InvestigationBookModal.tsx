@@ -1,6 +1,7 @@
 import { useStore } from "@nanostores/react";
 import * as turf from "@turf/turf";
 import {
+    AlertTriangle,
     ArrowLeft,
     Ban,
     BookOpen,
@@ -13,6 +14,7 @@ import {
     History,
     Inbox,
     Lock,
+    MapPin,
     Radar,
     Ruler,
     Search,
@@ -34,15 +36,19 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { getLocationBadgeAt } from "@/lib/austria-data";
 import {
     addQuestion,
+    followMe,
     gamePreset,
+    gpsTrackingEnabled,
     hiderMode,
     investigationModalOpen,
     leafletMapContext,
     myGpsLocation,
     pendingIncomingQuestions,
     playerRole,
+    quickThermoSpec,
     quickThermoStart,
 } from "@/lib/context";
 import { cardMode, hiderDeckState, playPowerupCard } from "@/lib/deck";
@@ -56,6 +62,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import {
     answerPhotoQuestion,
+    askManualQuestionInRoom,
     askPhotoQuestionInRoom,
     askQuestionInRoom,
     cancelScheduledHiderAnswer,
@@ -125,6 +132,7 @@ export const InvestigationBookModal = () => {
     const [searchQuery, setSearchQuery] = useState("");
     const [expandedNoteId, setExpandedNoteId] = useState<string | null>(null);
     const [customRadarKm, setCustomRadarKm] = useState("3");
+    const [anchorBadge, setAnchorBadge] = useState<string | null>(null);
 
     useEffect(() => {
         if (open) {
@@ -137,6 +145,24 @@ export const InvestigationBookModal = () => {
             }
         }
     }, [open, isHider]);
+
+    useEffect(() => {
+        if (!open || isHider) return;
+        const c = $gps
+            ? { lat: $gps.latitude, lng: $gps.longitude }
+            : map
+              ? { lat: map.getCenter().lat, lng: map.getCenter().lng }
+              : { lat: 48.2082, lng: 16.3738 };
+        let cancelled = false;
+        getLocationBadgeAt(c.lat, c.lng)
+            .then((b) => {
+                if (!cancelled) setAnchorBadge(b);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [open, isHider, $gps?.latitude, $gps?.longitude]);
 
     const sizeCfg = GAME_SIZE_CONFIG[$session.gameSize];
     const blockingCurseActive = hasActiveBlockingCurse($session);
@@ -225,17 +251,24 @@ export const InvestigationBookModal = () => {
         if (spec.mapKind?.id === "thermometer") {
             if (!$thermoStart) {
                 quickThermoStart.set(coords);
+                quickThermoSpec.set({
+                    catalogId: spec.catalogId,
+                    titleDe: spec.titleDe,
+                    titleEn: spec.titleEn,
+                    distanceKm: spec.mapKind.distanceKm,
+                });
                 investigationModalOpen.set(false);
                 toast.info(
                     isDe
-                        ? `Thermometer (${spec.mapKind.distanceKm} km) gestartet! Tippe am Zielpunkt auf die Karte.`
-                        : `Thermometer (${spec.mapKind.distanceKm} km) started! Tap the map at your end point.`,
+                        ? `Thermometer (${spec.mapKind.distanceKm} km) gestartet! Tippe am Ziel auf der Karte oder nutze GPS.`
+                        : `Thermometer (${spec.mapKind.distanceKm} km) started! Tap map or use GPS at your end point.`,
                     { autoClose: 3500 },
                 );
                 return;
             }
             const start = $thermoStart;
             quickThermoStart.set(null);
+            quickThermoSpec.set(null);
             const payload = {
                 id: "thermometer" as const,
                 data: {
@@ -322,10 +355,7 @@ export const InvestigationBookModal = () => {
         } else {
             investigationModalOpen.set(false);
             if ($room.connected && $role === "seeker") {
-                await askPhotoQuestionInRoom({
-                    ...spec,
-                    category: spec.category,
-                });
+                await askManualQuestionInRoom(spec);
             } else {
                 const { askCount } = recordLocalQuestionAsked({
                     catalogId: spec.catalogId,
@@ -863,6 +893,46 @@ export const InvestigationBookModal = () => {
                                   : "Active & past questions from this round"}
                     </DialogDescription>
                 </DialogHeader>
+
+                {!isHider && effectiveStep !== "log" && (
+                    <div
+                        className={`rounded-lg border px-3 py-1.5 text-xs flex items-center justify-between gap-2 ${
+                            $gps
+                                ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-200"
+                                : "border-amber-500/50 bg-amber-950/30 text-amber-200"
+                        }`}
+                    >
+                        <span className="flex items-center gap-1.5 truncate">
+                            {$gps ? (
+                                <MapPin className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                            ) : (
+                                <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                            )}
+                            <span className="truncate">
+                                {$gps
+                                    ? isDe
+                                        ? `Ab deinem GPS (${anchorBadge || "Aktiv"})`
+                                        : `From your GPS (${anchorBadge || "Active"})`
+                                    : isDe
+                                      ? `GPS aus — nutzt Kartenmitte (${anchorBadge || "Karte"})`
+                                      : `GPS off — uses map center (${anchorBadge || "Map"})`}
+                            </span>
+                        </span>
+                        {!$gps && (
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                className="h-6 px-2 text-[11px] shrink-0"
+                                onClick={() => {
+                                    gpsTrackingEnabled.set(true);
+                                    followMe.set(true);
+                                }}
+                            >
+                                {isDe ? "GPS an" : "Enable GPS"}
+                            </Button>
+                        )}
+                    </div>
+                )}
 
                 {!isHider &&
                     (activeQ || blockingCurseActive || phaseBlocksQuestions) && (

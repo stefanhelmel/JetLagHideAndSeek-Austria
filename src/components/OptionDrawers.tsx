@@ -1,6 +1,6 @@
 import { useStore } from "@nanostores/react";
-import { RotateCcw, Settings } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { toast } from "react-toastify";
 
 import {
@@ -8,7 +8,6 @@ import {
     DrawerContent,
     DrawerHeader,
     DrawerTitle,
-    DrawerTrigger,
 } from "@/components/ui/drawer";
 import { getAssetUrl } from "@/lib/austria-data";
 import {
@@ -32,6 +31,7 @@ import {
     leafletMapContext,
     mapGeoJSON,
     mapGeoLocation,
+    optionsDrawerOpen,
     overpassCustomHost,
     overpassHost,
     pastebinApiKey,
@@ -85,7 +85,7 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
     const $customInitPref = useStore(customInitPreference);
     const $overpassHost = useStore(overpassHost);
     const $overpassCustomHost = useStore(overpassCustomHost);
-    const [isOptionsOpen, setOptionsOpen] = useState(false);
+    const isOptionsOpen = useStore(optionsDrawerOpen);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -421,18 +421,10 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                     e.target.value = "";
                 }}
             />
-            <Drawer open={isOptionsOpen} onOpenChange={setOptionsOpen}>
-                <DrawerTrigger asChild>
-                    <Button
-                        size="icon"
-                        variant="secondary"
-                        className="h-10 w-10 rounded-full border border-slate-700 bg-slate-900/90 text-white shadow-lg hover:bg-slate-800"
-                        data-tutorial-id="option-questions-button"
-                        title="Options, Export & Custom Region"
-                    >
-                        <Settings className="h-4 w-4" />
-                    </Button>
-                </DrawerTrigger>
+            <Drawer
+                open={isOptionsOpen}
+                onOpenChange={(v) => optionsDrawerOpen.set(v)}
+            >
                 <DrawerContent>
                     <div className="flex flex-col items-center gap-4 mb-4">
                         <DrawerHeader>
@@ -446,7 +438,7 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                                     size="sm"
                                     className="bg-blue-600 hover:bg-blue-700"
                                     onClick={() => {
-                                        setOptionsOpen(false);
+                                        optionsDrawerOpen.set(false);
                                         showTutorial.set(true);
                                     }}
                                 >
@@ -469,7 +461,7 @@ export const OptionDrawers = ({ className }: { className?: string }) => {
                                     variant="destructive"
                                     className="gap-1"
                                     onClick={() => {
-                                        setOptionsOpen(false);
+                                        optionsDrawerOpen.set(false);
                                         resetMapDialogOpen.set(true);
                                     }}
                                 >

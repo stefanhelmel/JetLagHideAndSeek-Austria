@@ -17,6 +17,7 @@ import {
     quickThermoStart,
     resetMapState,
 } from "../src/lib/context";
+import { hiderDeckState, resetDeckForNewRound } from "../src/lib/deck";
 import {
     adjustSessionTimestampsForClockOffset,
     advanceToNextHiderTeam,
@@ -40,7 +41,9 @@ import {
 import {
     cancelScheduledHiderAnswer,
     hydrateHiderPendingFromActiveQuestion,
+    roomState,
     scheduleHiderAnswerAtDeadline,
+    sendHiderAnswer,
 } from "../src/lib/room";
 import { getDrawPlan } from "../src/lib/rules";
 
@@ -391,5 +394,87 @@ describe("3-Team Roster, Hiding Timers, Live Alerts & Re-Ask Rules", () => {
 
         cancelScheduledHiderAnswer("req-delay");
         expect(pendingIncomingQuestions.get()[0].scheduledSendAt).toBeUndefined();
+    });
+
+    it("handles non-map manual questions via sendHiderAnswer with JA/NEIN and category card reward", async () => {
+        resetDeckForNewRound();
+        playerRole.set("hider");
+        const now = Date.now();
+        gameSession.set({
+            ...gameSession.get(),
+            phase: "seeking",
+            activeQuestion: {
+                requestId: "manual-1",
+                catalogId: "match-first-letter",
+                category: "matching",
+                titleDe: "Gleicher Anfangsbuchstabe der Station?",
+                titleEn: "Same station first letter?",
+                askedBy: "Max",
+                askedAt: now,
+                deadlineAt: now + 300_000,
+                askCount: 1,
+                isPhoto: false,
+                overdueForfeited: false,
+            },
+        });
+        pendingIncomingQuestions.set([
+            {
+                requestId: "manual-1",
+                askedBy: "Max",
+                receivedAt: now,
+                catalogId: "match-first-letter",
+                category: "matching",
+                titleDe: "Gleicher Anfangsbuchstabe der Station?",
+                titleEn: "Same station first letter?",
+                askCount: 1,
+                isPhoto: false,
+                deadlineAt: now + 300_000,
+                needsManualAnswer: true,
+                verdictDe: "Bitte JA / NEIN antworten",
+                verdictEn: "Please answer YES / NO",
+            },
+        ]);
+
+        await sendHiderAnswer("manual-1", true);
+
+        const after = gameSession.get();
+        expect(after.activeQuestion).toBeNull();
+        expect(after.askedCounts["match-first-letter"]).toBe(1);
+        expect(after.questionLog[0].answerSummaryDe).toBe("JA");
+        expect(pendingIncomingQuestions.get()).toHaveLength(0);
+        // Matching grants Draw 3, Keep 1 (not Photo's Draw 1)
+        const activeBatch = hiderDeckState.get().activeBatch;
+        expect(activeBatch?.draw).toBe(3);
+        expect(activeBatch?.keep).toBe(1);
+    });
+
+    it("guards sends when MQTT room status is reconnecting", async () => {
+        roomState.set({
+            ...roomState.get(),
+            connected: true,
+            status: "reconnecting",
+            roomCode: "WIEN-1234",
+        });
+        pendingIncomingQuestions.set([
+            {
+                requestId: "manual-offline",
+                askedBy: "Max",
+                receivedAt: Date.now(),
+                catalogId: "match-first-letter",
+                category: "matching",
+                verdictDe: "Test",
+                verdictEn: "Test",
+            },
+        ]);
+
+        await sendHiderAnswer("manual-offline", true);
+        // Should NOT consume/clear the pending answer while offline/reconnecting
+        expect(pendingIncomingQuestions.get()).toHaveLength(1);
+        roomState.set({
+            ...roomState.get(),
+            connected: false,
+            status: "disconnected",
+            roomCode: "",
+        });
     });
 });

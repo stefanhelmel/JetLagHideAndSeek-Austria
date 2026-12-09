@@ -533,12 +533,19 @@ export const peerSeekerLocations = atom<Record<string, PeerSeekerLocation>>(
 export const pendingIncomingQuestions = atom<PendingIncomingQuestion[]>([]);
 export const pickingHiderSpot = atom<boolean>(false);
 export const quickThermoStart = atom<{ lat: number; lng: number } | null>(null);
+export const quickThermoSpec = atom<{
+    catalogId: string;
+    titleDe: string;
+    titleEn: string;
+    distanceKm: number;
+} | null>(null);
 export const liveRoomModalOpen = atom<boolean>(false);
 export const investigationModalOpen = atom<boolean>(false);
 export const hiderDeckModalOpen = atom<boolean>(false);
 export const gameControlModalOpen = atom<boolean>(false);
 export const rulesDiceModalOpen = atom<boolean>(false);
 export const resetMapDialogOpen = atom<boolean>(false);
+export const optionsDrawerOpen = atom<boolean>(false);
 
 export function applyRegionPreset(presetKey: RegionPresetKey) {
     const cfg = AUSTRIA_PRESETS[presetKey];
@@ -565,6 +572,7 @@ export function resetMapState(options?: { clearHiderSpot?: boolean }) {
     permanentOverlay.set(null);
     questionFinishedMapData.set(null);
     quickThermoStart.set(null);
+    quickThermoSpec.set(null);
     drawingQuestionKey.set(-1);
     manualSketches.set([]);
     sketchToolMode.set("off");

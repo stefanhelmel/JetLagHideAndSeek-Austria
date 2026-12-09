@@ -22,16 +22,12 @@ import { RulesDiceModal } from "@/components/RulesDiceModal";
                 id="map-modal-dialog-container-leaflet"
             >
                 <div class="w-full h-full relative">
-                    <div
-                        class="bottom-2 right-2 w-fit absolute z-[1030] group-[.fullscreen]:hidden"
-                    >
-                        <OptionDrawers client:load />
-                    </div>
                     <Map
                         className="w-full group-[.fullscreen]:w-full group-[.fullscreen]:h-full"
                         client:only
                     />
                     <GameHud client:only />
+                    <OptionDrawers client:only />
                     <LiveRoomModal client:only />
                     <InvestigationBookModal client:only />
                     <HiderDeckModal client:only />

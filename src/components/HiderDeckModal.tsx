@@ -360,6 +360,16 @@ export const HiderDeckModal = () => {
                 }
                 discardCardFromHand(pendingActionCard.instanceId);
                 if (targetDef) {
+                    const sizeIdx =
+                        $session.gameSize === "small"
+                            ? 0
+                            : $session.gameSize === "medium"
+                              ? 1
+                              : 2;
+                    const dupExpiresAt = targetDef.durationMinutesBySize
+                        ? Date.now() +
+                          targetDef.durationMinutesBySize[sizeIdx] * 60_000
+                        : undefined;
                     await broadcastCurseCast({
                         id: `curse-dup-${Date.now()}`,
                         curseId: targetDef.id,
@@ -368,6 +378,7 @@ export const HiderDeckModal = () => {
                         effectDe: targetDef.effectDe,
                         effectEn: targetDef.effectEn,
                         playedAt: Date.now(),
+                        expiresAt: dupExpiresAt,
                         blocksQuestionsOrTransit: Boolean(
                             targetDef.blocksQuestionsOrTransit,
                         ),
