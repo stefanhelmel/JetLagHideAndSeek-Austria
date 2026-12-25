@@ -22,3 +22,9 @@ pnpm-debug.log*
 
 # jetbrains setting folder
 .idea/
+
+# AI agent local files & worktrees
+.claude/worktrees/
+CLAUDE.local.md
+.claude/settings.local.json
+HANDOFF.md
